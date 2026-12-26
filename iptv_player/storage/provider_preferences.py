@@ -1,8 +1,10 @@
 """Per-account category preference persistence."""
 
+import json
 from pathlib import Path
 
 from iptv_player.storage.json_file import read_json_mapping, write_json_file
+from iptv_player.utils.sorting import BROWSE_SORT_MODES
 
 
 def provider_preferences_file(base_filename, account_id):
@@ -25,6 +27,7 @@ def load_provider_preferences(filename):
     tab_order = data.get("tab_order", [])
     default_tab = data.get("default_tab", "History")
     last_selected_tab = data.get("last_selected_tab", "History")
+    browse_sort = data.get("browse_sort", "disabled")
     return {
         "hidden_categories": (
             hidden_categories if isinstance(hidden_categories, dict) else {}
@@ -51,6 +54,7 @@ def load_provider_preferences(filename):
             last_selected_tab
             if isinstance(last_selected_tab, str) else "History"
         ),
+        "browse_sort": browse_sort if browse_sort in BROWSE_SORT_MODES else "disabled",
     }
 
 
@@ -81,4 +85,20 @@ def save_provider_preferences(
             if last_selected_tab is not None
             else existing.get("last_selected_tab", "History")
         ),
+        "browse_sort": existing.get("browse_sort", "disabled"),
     })
+
+
+def save_browse_sort_preference(filename, preference):
+    """Save a Browse order without overwriting unreadable account preferences."""
+    if preference not in BROWSE_SORT_MODES:
+        raise ValueError("Invalid Browse sorting preference")
+    try:
+        with open(filename, "r") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError("Account preferences must contain a JSON object")
+    data["browse_sort"] = preference
+    write_json_file(filename, data)

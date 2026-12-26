@@ -153,6 +153,8 @@ class KeyboardNavigableListWidget(QListWidget):
         navigation_keys = (
             Qt.Key_Up,
             Qt.Key_Down,
+            Qt.Key_Left,
+            Qt.Key_Right,
             Qt.Key_Home,
             Qt.Key_End,
             Qt.Key_PageUp,

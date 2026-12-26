@@ -80,6 +80,7 @@ from iptv_player.config import (
     load_auto_update_preference,
     load_beta_update_preference,
     load_content_preferences,
+    load_download_directory,
     remove_content_preferences,
     load_advanced_preferences,
     load_internal_player_preferences,
@@ -91,6 +92,7 @@ from iptv_player.config import (
     migrate_user_data_file,
     parse_account,
     save_auto_update_preference,
+    save_download_directory,
     save_beta_update_preference,
     save_advanced_preferences,
     save_internal_player_preferences,
@@ -123,8 +125,11 @@ from iptv_player.ui.widgets import (
     KeyboardNavigableListWidget,
     context_selected_items,
 )
+from iptv_player.ui.poster_catalog import PosterCache, PosterDelegate
+from iptv_player.ui.browse_catalog import BrowseCatalog
 from iptv_player.download_links import (
     download_link_text,
+    episode_download_title,
     export_restriction,
     flatten_series_episodes,
     m3u_playlist_text,
@@ -152,6 +157,7 @@ from iptv_player.storage import (
     load_provider_preferences,
     migrate_legacy_favorites_file,
     provider_preferences_file,
+    save_browse_sort_preference,
     remove_account_data_files,
     record_history,
     remove_history_entries,
@@ -169,7 +175,7 @@ from iptv_player.provider.cache import account_cache_key
 from iptv_player.provider.client import DEFAULT_USER_AGENT_HEADER
 from iptv_player.provider.credentials import parse_xtream_m3u_url
 from iptv_player.ui.live_epg import LiveEpgController
-from iptv_player.programme_info import ProgrammeInfoService, episode_summary
+from iptv_player.programme_info import ProgrammeInfoService, episode_summary, metadata_value
 from iptv_player.player_process import run_embedded_player_process
 from iptv_player.external_player import (
     ExternalPlayerNotExecutableError,
@@ -235,7 +241,7 @@ CONTENT_TAB_SPECS = (
     },
 )
 CONTENT_TYPES = tuple(spec['stream_type'] for spec in CONTENT_TAB_SPECS)
-DEFAULT_TAB_ORDER = ("History", "LIVE", "Movies", "Series", "Info", "Settings")
+DEFAULT_TAB_ORDER = ("Browse", "History", "LIVE", "Movies", "Series", "Info", "Settings")
 LAST_SELECTED_TAB = "Last selected tab"
 
 
@@ -552,6 +558,9 @@ class IPTVPlayerApp(QMainWindow):
         main_layout.setContentsMargins(10, 10, 10, 10)
         main_layout.setSpacing(10)
 
+        self.navigation_bar = self._create_navigation_bar()
+        main_layout.addWidget(self.navigation_bar)
+        self._refresh_navigation_bar()
         main_layout.addWidget(self.account_switcher_bar)
         main_layout.addWidget(self.tab_widget)
         status_layout = QHBoxLayout()
@@ -830,6 +839,8 @@ class IPTVPlayerApp(QMainWindow):
             list_widget.clear()
         for stream_type in CONTENT_TYPES:
             self._reset_info_panel(stream_type)
+        if hasattr(self, 'browse_catalog'):
+            self.browse_catalog.set_catalog({}, {})
 
     def _init_resource_paths(self):
         """Resolve all packaged image assets from one declarative mapping."""
@@ -910,7 +921,10 @@ class IPTVPlayerApp(QMainWindow):
         for column in (category_container, streaming_container, info_container):
             splitter.addWidget(column)
 
-        splitter.setSizes([200, 200, 300])
+        splitter.setSizes(
+            [200, 520, 380] if stream_type in ('Movies', 'Series')
+            else [200, 200, 300]
+        )
         for column_index in range(3):
             splitter.setCollapsible(column_index, False)
 
@@ -1174,9 +1188,12 @@ class IPTVPlayerApp(QMainWindow):
 
     def init_tab_widget(self):
         self.tab_widget = QTabWidget()
-        self.tab_widget.setMovable(True)
+        self.tab_widget.tabBar().hide()
         self.tab_widget.setIconSize(self.tab_icon_size)
 
+        self.browse_tab   = QWidget()
+        self.browse_tab_layout = QVBoxLayout(self.browse_tab)
+        self.browse_tab_layout.setContentsMargins(0, 0, 0, 0)
         self.history_tab  = QWidget()
         self.info_tab     = QWidget()
         self.settings_tab = QtWidgets.QScrollArea()
@@ -1203,6 +1220,7 @@ class IPTVPlayerApp(QMainWindow):
             setattr(self, f'{attribute}_tab', tab)
             setattr(self, f'{attribute}_tab_layout', tab_layout)
 
+        self.tab_widget.addTab(self.browse_tab, self.history_icon, "Browse")
         self.tab_widget.addTab(
             self.history_tab,
             self.history_icon,
@@ -1219,9 +1237,76 @@ class IPTVPlayerApp(QMainWindow):
         self.tab_widget.tabBar().tabMoved.connect(self._tab_moved)
         self.tab_widget.currentChanged.connect(self._on_current_tab_changed)
 
+    def _create_navigation_bar(self):
+        """Expose the main pages without showing the legacy content tabs."""
+        bar = QWidget(self)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        browse_button = QPushButton("‹ Browse")
+        browse_button.clicked.connect(lambda: self._open_navigation_page("Browse"))
+        self.navigation_buttons = {"Browse": browse_button}
+        layout.addWidget(browse_button)
+        layout.addStretch()
+        menu_button = QToolButton()
+        menu_button.setText("Menu")
+        menu_button.setToolTip("Menu")
+        menu_button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self)
+        self.navigation_actions = {}
+        for key, label in (("History", "Watch history"), ("Info", "Account info")):
+            action = menu.addAction(label)
+            action.triggered.connect(
+                lambda _checked, page=key: self._open_navigation_page(page)
+            )
+            self.navigation_actions[key] = action
+        downloads = menu.addAction("Downloads")
+        downloads.triggered.connect(self._show_downloads)
+        self.catalog_menu = menu.addMenu("Catalog tools")
+        self.catalog_navigation_actions = {}
+        for key, label in (("LIVE", "Live TV"), ("Movies", "Movies"),
+                           ("Series", "Series")):
+            action = self.catalog_menu.addAction(label)
+            action.triggered.connect(
+                lambda _checked, page=key: self._open_navigation_page(page)
+            )
+            self.catalog_navigation_actions[key] = action
+        settings = menu.addAction("Settings")
+        settings.triggered.connect(lambda: self._open_navigation_page("Settings"))
+        self.navigation_actions["Settings"] = settings
+        menu_button.setMenu(menu)
+        self.browse_catalog.menu_button.setMenu(menu)
+        layout.addWidget(menu_button)
+        return bar
+
+    def _open_navigation_page(self, key):
+        widget = self._tab_widgets_by_key()[key]
+        index = self.tab_widget.indexOf(widget)
+        if index >= 0 and self.tab_widget.isTabVisible(index):
+            self.tab_widget.setCurrentIndex(index)
+
+    def _refresh_navigation_bar(self):
+        if not hasattr(self, "navigation_buttons"):
+            return
+        current = self.tab_widget.currentWidget()
+        widgets = self._tab_widgets_by_key()
+        index = self.tab_widget.indexOf(widgets["Browse"])
+        self.navigation_buttons["Browse"].setEnabled(
+            index >= 0 and self.tab_widget.isTabVisible(index)
+        )
+        for key, action in self.navigation_actions.items():
+            index = self.tab_widget.indexOf(widgets[key])
+            action.setVisible(index >= 0 and self.tab_widget.isTabVisible(index))
+        for key, action in self.catalog_navigation_actions.items():
+            index = self.tab_widget.indexOf(widgets[key])
+            action.setVisible(index >= 0 and self.tab_widget.isTabVisible(index))
+        self.catalog_menu.menuAction().setVisible(any(self.content_enabled.values()))
+        if hasattr(self, "navigation_bar"):
+            self.navigation_bar.setVisible(current is not widgets["Browse"])
+
     def _tab_widgets_by_key(self):
         """Return stable tab identifiers independently of their current positions."""
         widgets = {
+            "Browse": self.browse_tab,
             "History": self.history_tab,
             "Info": self.info_tab,
             "Settings": self.settings_tab,
@@ -1243,7 +1328,10 @@ class IPTVPlayerApp(QMainWindow):
     def _apply_tab_order(self, saved_order):
         """Apply a validated provider order while retaining newly introduced tabs."""
         valid_order = []
-        for key in list(saved_order or ()) + list(DEFAULT_TAB_ORDER):
+        requested = list(saved_order or ())
+        if "Browse" not in requested:
+            requested.insert(0, "Browse")
+        for key in requested + list(DEFAULT_TAB_ORDER):
             if key in DEFAULT_TAB_ORDER and key not in valid_order:
                 valid_order.append(key)
 
@@ -2602,6 +2690,7 @@ class IPTVPlayerApp(QMainWindow):
 
     def init_entry_list_widgets(self):
         self.streaming_list_widgets = {}
+        self.poster_cache = PosterCache(lambda: self.current_user_agent, self)
         for spec in CONTENT_TAB_SPECS:
             list_widget = KeyboardNavigableListWidget()
             list_widget.setSelectionMode(
@@ -2609,6 +2698,17 @@ class IPTVPlayerApp(QMainWindow):
             )
             list_widget.setLayoutMode(QListView.Batched)
             list_widget.setBatchSize(2000)
+            if spec['stream_type'] in ('Movies', 'Series'):
+                list_widget._compact_delegate = list_widget.itemDelegate()
+                list_widget.setViewMode(QListView.IconMode)
+                list_widget.setResizeMode(QListView.Adjust)
+                list_widget.setMovement(QListView.Static)
+                list_widget.setGridSize(QSize(160, 270))
+                list_widget.setUniformItemSizes(True)
+                list_widget.setMouseTracking(True)
+                list_widget._poster_delegate = PosterDelegate(self.poster_cache, list_widget)
+                list_widget.setItemDelegate(list_widget._poster_delegate)
+                self.poster_cache.image_ready.connect(list_widget.viewport().update)
             list_widget.itemDoubleClicked.connect(
                 self.streaming_item_double_clicked
             )
@@ -2658,6 +2758,89 @@ class IPTVPlayerApp(QMainWindow):
                     color: palette(highlighted-text);
                 }
             """)
+
+        self.browse_catalog = BrowseCatalog(self.poster_cache, self.browse_tab)
+        self.browse_catalog.entry_selected.connect(self._open_browse_entry)
+        self.browse_catalog.sorting_changed.connect(self._save_browse_sort_preference)
+        self.browse_catalog.entries_download_requested.connect(
+            self._download_browse_entries
+        )
+        self.browse_tab_layout.addWidget(self.browse_catalog)
+
+    def _refresh_browse_catalog(self):
+        """Refresh category rows using the active account and visibility settings."""
+        categories = {
+            kind: self._visible_categories(kind) if self.content_enabled[kind] else []
+            for kind in CONTENT_TYPES
+        }
+        entries = {
+            kind: self.entries_per_stream_type.get(kind, [])
+            if self.content_enabled[kind] else []
+            for kind in CONTENT_TYPES
+        }
+        self.browse_catalog.set_catalog(categories, entries)
+
+    def _save_browse_sort_preference(self, preference):
+        if not self.provider_preferences_file:
+            return
+        try:
+            save_browse_sort_preference(self.provider_preferences_file, preference)
+        except (OSError, ValueError, UnicodeError) as error:
+            logging.warning("Could not save Browse sorting preference: %s", error)
+            QMessageBox.warning(
+                self, "Sorting preference not saved",
+                f"The Browse sorting preference could not be saved.\n\n{error}",
+            )
+
+    def _open_browse_entry(self, stream_type, entry):
+        """Select a browse card in the existing catalog and information panel."""
+        if not self._open_browse_category(stream_type, str(entry.get("category_id", ""))):
+            return
+        id_key = "series_id" if stream_type == "Series" else "stream_id"
+        stream_id = str(entry.get(id_key, ""))
+        list_widget = self.streaming_list_widgets[stream_type]
+        for row in range(list_widget.count()):
+            item = list_widget.item(row)
+            data = item.data(Qt.UserRole)
+            if isinstance(data, dict) and str(data.get(id_key, "")) == stream_id:
+                list_widget.setCurrentItem(item)
+                self._scroll_to_catalog_item(list_widget, item)
+                self.prev_clicked_streaming_item = None
+                self.streaming_item_clicked(item)
+                return
+        self.animate_progress(0, 100, "Item is unavailable in this category", "error")
+
+    def _open_browse_category(self, stream_type, category_id):
+        """Open a complete provider category in the existing catalog."""
+        if not self.content_enabled.get(stream_type):
+            self.animate_progress(0, 100, "This content type is disabled", "error")
+            return False
+        self.tab_widget.setCurrentWidget(self.content_tabs[stream_type])
+        self.category_search_bars[stream_type].clear()
+        if stream_type == "Series" and self.series_navigation_level:
+            self.series_navigation_level = 0
+            self.go_back_to_level(0)
+        self.streaming_search_bars[stream_type].clear()
+        category_list = self.category_list_widgets[stream_type]
+        category = next(
+            (item for item in (category_list.item(row) for row in range(category_list.count()))
+             if (item.data(Qt.UserRole) or {}).get("category_id") is not None
+             and str((item.data(Qt.UserRole) or {}).get("category_id")) == category_id),
+            None,
+        )
+        if category is None:
+            self.animate_progress(0, 100, "Category is unavailable", "error")
+            return False
+        category_list.setCurrentItem(category)
+        self.prev_clicked_category_item[stream_type] = None
+        category_list.itemClicked.emit(category)
+        return True
+
+    def _download_browse_entries(self, stream_type, entries, title):
+        requests = [self._root_download_request(stream_type, entry) for entry in entries]
+        self._export_download_requests(
+            [request for request in requests if request is not None], title, "download"
+        )
 
     def _show_category_download_context_menu(self, stream_type, position):
         """Manage custom categories or export selected category contents."""
@@ -2729,7 +2912,14 @@ class IPTVPlayerApp(QMainWindow):
         m3u_action = menu.addAction(f"Save {label} as M3U playlist…")
         for action in (copy_action, save_action, m3u_action):
             action.setEnabled(bool(requests))
+        download_action = None
+        if stream_type in ("Movies", "Series"):
+            menu.addSeparator()
+            download_action = menu.addAction(f"Download {label} media…")
+            download_action.setEnabled(bool(requests))
         selected_action = menu.exec_(list_widget.viewport().mapToGlobal(position))
+        if selected_action is None:
+            return
         if selected_action is rename_action:
             self._rename_custom_category(stream_type, custom_id)
         elif selected_action is delete_action:
@@ -2745,6 +2935,10 @@ class IPTVPlayerApp(QMainWindow):
         elif selected_action is m3u_action:
             self._export_download_requests(
                 requests, title, "m3u", includes_all=all_category is not None
+            )
+        elif download_action is not None and selected_action is download_action:
+            self._export_download_requests(
+                requests, title, "download", includes_all=all_category is not None
             )
 
     def _custom_category_name_dialog(self, title, current_name=""):
@@ -3002,10 +3196,15 @@ class IPTVPlayerApp(QMainWindow):
         save_action = menu.addAction(save_label)
         m3u_action = menu.addAction(m3u_label)
         download_action = None
-        if all(request["scope"] in ("movie", "episode") for request in requests):
+        if all(
+            request["scope"] in ("movie", "episode", "season", "series")
+            for request in requests
+        ):
             menu.addSeparator()
             download_action = menu.addAction("Download selected media…")
         selected_action = menu.exec_(list_widget.viewport().mapToGlobal(position))
+        if selected_action is None:
+            return
         if selected_action in custom_actions:
             category_id, selected_ids, enabled = custom_actions[selected_action]
             if set_custom_category_membership(
@@ -3025,16 +3224,18 @@ class IPTVPlayerApp(QMainWindow):
         elif selected_action is m3u_action:
             self._export_download_requests(requests, title, "m3u")
         elif download_action is not None and selected_action is download_action:
-            self._queue_media_downloads(requests)
+            self._export_download_requests(requests, title, "download")
 
     def _queue_media_downloads(self, requests):
         """Queue selected movies or episodes using the active account settings."""
+        account_id = self.active_account_id
+        user_agent = self.current_user_agent
         records = []
         for request in requests:
             data = request["data"]
             content_type = "Movies" if request["scope"] == "movie" else "Series"
             stream_id = data.get("stream_id") or data.get("id")
-            if not self.active_account_id or not stream_id:
+            if not account_id or not stream_id:
                 QMessageBox.warning(
                     self, "Download unavailable",
                     "This item has no account or media ID and cannot be linked to playback.",
@@ -3055,13 +3256,59 @@ class IPTVPlayerApp(QMainWindow):
                 )
                 return
             records.append((request["title"], url, content_type, str(stream_id)))
-        directory = QFileDialog.getExistingDirectory(self, "Choose download folder")
+        directory = self.download_directory
         if not directory:
+            if not self._choose_download_directory():
+                return
+            directory = self.download_directory
+        if not path.isdir(directory):
+            QMessageBox.warning(
+                self, "Download folder unavailable",
+                "The saved download folder is unavailable. Choose another folder in Settings.",
+            )
+            return
+        if account_id != self.active_account_id:
+            self.animate_progress(0, 100, "Download cancelled: account changed", "error")
             return
         self.downloads_dialog.add_downloads(
-            records, directory, self.current_user_agent, self.active_account_id
+            records, directory, user_agent, account_id
         )
         self._show_downloads()
+
+    def _choose_download_directory(self):
+        directory = QFileDialog.getExistingDirectory(
+            self, "Choose download folder", self.download_directory or path.expanduser("~")
+        )
+        if not directory:
+            return False
+        if not path.isdir(directory):
+            QMessageBox.warning(self, "Download folder unavailable", "Choose an existing folder.")
+            return False
+        try:
+            save_download_directory(self.user_data_file, directory)
+        except (OSError, configparser.Error, UnicodeError) as error:
+            logging.warning("Could not save download folder: %s", error)
+            QMessageBox.warning(
+                self, "Download folder not saved",
+                f"The download folder could not be saved.\n\n{error}",
+            )
+            return False
+        self.download_directory = directory
+        self.download_directory_edit.setText(directory)
+        return True
+
+    def _open_download_directory(self):
+        if not self.download_directory or not path.isdir(self.download_directory):
+            QMessageBox.warning(
+                self, "Download folder unavailable",
+                "Choose an available download folder first.",
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(self.download_directory)):
+            QMessageBox.warning(
+                self, "Download folder unavailable",
+                "The download folder could not be opened.",
+            )
 
     def _show_downloads(self):
         if self.downloads_dialog.isMinimized():
@@ -3184,7 +3431,10 @@ class IPTVPlayerApp(QMainWindow):
             "title": title,
             "urls": [],
             "records": [],
+            "media_requests": [],
+            "invalid_items": 0,
             "seen_urls": set(),
+            "seen_media": set(),
             "series_jobs": [],
             "series_total": 0,
             "series_completed": 0,
@@ -3216,15 +3466,17 @@ class IPTVPlayerApp(QMainWindow):
                     "stream_id": data.get("stream_id"),
                     "container_extension": data.get("container_extension", ""),
                 })
-                self._append_download_export_record(
-                    batch, url, self._download_record(data, url)
+                self._append_prepared_download(
+                    batch, scope, data, item_title, url,
+                    self._download_record(data, url),
                 )
                 continue
 
             if scope == "episode":
                 url = data.get("url") or self._episode_download_url(data)
-                self._append_download_export_record(
-                    batch, url, self._download_record(data, url)
+                self._append_prepared_download(
+                    batch, scope, data, item_title, url,
+                    self._download_record(data, url),
                 )
                 continue
 
@@ -3235,8 +3487,13 @@ class IPTVPlayerApp(QMainWindow):
                 )
                 for episode in data.get("episodes", []):
                     url = episode.get("url") or self._episode_download_url(episode)
-                    self._append_download_export_record(
+                    self._append_prepared_download(
                         batch,
+                        "episode",
+                        episode,
+                        episode_download_title(
+                            data.get("series_title"), season, episode
+                        ),
                         url,
                         self._download_record(
                             episode, url, season, group_title
@@ -3281,10 +3538,28 @@ class IPTVPlayerApp(QMainWindow):
         """Append a valid URL once while keeping its descriptive file record aligned."""
         normalized_url = str(url or "").strip()
         if not normalized_url or normalized_url in batch["seen_urls"]:
-            return
+            return False
         batch["seen_urls"].add(normalized_url)
         batch["urls"].append(normalized_url)
         batch["records"].append(record)
+        return True
+
+    def _append_prepared_download(self, batch, scope, data, title, url, record):
+        """Keep export records and downloadable media identities together."""
+        if batch["mode"] != "download":
+            self._append_download_export_record(batch, url, record)
+            return
+        media_id = data.get("stream_id") or data.get("id")
+        if not url or not media_id:
+            batch["invalid_items"] += 1
+            return
+        identity = (scope, str(media_id))
+        if identity in batch["seen_media"]:
+            return
+        batch["seen_media"].add(identity)
+        batch["media_requests"].append({
+            "scope": scope, "title": title, "data": dict(data, url=url),
+        })
 
     def _start_next_series_download_export(self, batch):
         """Fetch selected series sequentially to avoid flooding the provider."""
@@ -3340,14 +3615,29 @@ class IPTVPlayerApp(QMainWindow):
         """Append one fetched series and continue the sequential export queue."""
         if self._download_export_batch is not batch:
             return
-        episodes = flatten_series_episodes(
-            series_info.get("episodes", {}) if isinstance(series_info, dict) else {}
-        )
+        if batch["account_id"] != self.active_account_id:
+            self._start_next_series_download_export(batch)
+            return
+        try:
+            episodes = flatten_series_episodes(episodes_by_season(
+                series_info.get("episodes", {}) if isinstance(series_info, dict) else {}
+            ))
+        except ValueError:
+            self._series_download_export_failed(batch)
+            return
+        if not episodes:
+            self._series_download_export_failed(batch)
+            return
         group_title = job["title"] if batch["group_series"] else None
         for episode in episodes:
             url = episode.get("url") or self._episode_download_url(episode)
-            self._append_download_export_record(
+            self._append_prepared_download(
                 batch,
+                "episode",
+                episode,
+                episode_download_title(
+                    job["title"], episode.get("_export_season"), episode
+                ),
                 url,
                 self._download_record(
                     episode,
@@ -3375,6 +3665,26 @@ class IPTVPlayerApp(QMainWindow):
         if self._download_export_batch is not batch:
             return
         self._download_export_batch = None
+        if batch["mode"] == "download":
+            failed = batch["failed_series"]
+            invalid = batch["invalid_items"]
+            if failed or invalid:
+                QMessageBox.warning(
+                    self, "Some downloads could not be prepared",
+                    f"{failed} series and {invalid} items could not be prepared. "
+                    "Any remaining items can still be downloaded.",
+                )
+            if batch["account_id"] != self.active_account_id:
+                self.animate_progress(0, 100, "Download cancelled: account changed", "error")
+                return
+            if batch["media_requests"]:
+                self.animate_progress(
+                    0, 100, f'{len(batch["media_requests"]):,} downloads prepared'
+                )
+                self._queue_media_downloads(batch["media_requests"])
+            else:
+                self.animate_progress(0, 100, "No media downloads are available", "error")
+            return
         self._deliver_download_links(
             batch["urls"],
             batch["title"],
@@ -3557,11 +3867,17 @@ class IPTVPlayerApp(QMainWindow):
     def _load_account_sort_preferences(self):
         """Load category sorting choices belonging to the active account."""
         self._load_category_sort_preferences(None)
+        account_preferences = (
+            load_provider_preferences(self.provider_preferences_file)
+            if self.provider_preferences_file else {}
+        )
+        if hasattr(self, "browse_catalog"):
+            self.browse_catalog.set_sort_mode(
+                account_preferences.get("browse_sort", "disabled")
+            )
         if not self.provider_preferences_file:
             return
-        saved = load_provider_preferences(
-            self.provider_preferences_file
-        ).get('category_sorting', {})
+        saved = account_preferences.get('category_sorting', {})
         if not isinstance(saved, dict):
             return
         # An account without a saved override must inherit the global setting.
@@ -3932,16 +4248,38 @@ class IPTVPlayerApp(QMainWindow):
             self.tab_visibility_checkboxes[tab_key] = checkbox
             self.content_group_layout.addWidget(checkbox)
         self.content_group_layout.addSpacing(20)
-        self.content_group_layout.addWidget(QLabel("Default tab:"))
+        self.content_group_layout.addWidget(QLabel("Startup page:"))
         self.default_tab_selector = QComboBox()
         self.default_tab_selector.setToolTip(
-            "Choose the tab selected when this IPTV account is loaded"
+            "Choose the page selected when this IPTV account is loaded"
         )
         self.default_tab_selector.currentTextChanged.connect(
             self._default_tab_changed
         )
         self.content_group_layout.addWidget(self.default_tab_selector)
         self.content_group_layout.addStretch()
+
+        self.download_directory = ""
+        try:
+            self.download_directory = load_download_directory(self.user_data_file)
+        except (OSError, configparser.Error, UnicodeError) as error:
+            logging.warning("Could not load download folder: %s", error)
+            QMessageBox.warning(
+                self, "Download folder unavailable",
+                f"The saved download folder could not be loaded.\n\n{error}",
+            )
+        self.download_group_box = QGroupBox("Downloads")
+        download_layout = QHBoxLayout(self.download_group_box)
+        self.download_directory_edit = QLineEdit(self.download_directory)
+        self.download_directory_edit.setReadOnly(True)
+        self.download_directory_edit.setPlaceholderText("Choose a download folder")
+        download_layout.addWidget(self.download_directory_edit, 1)
+        choose_directory = QPushButton("Choose folder…")
+        choose_directory.clicked.connect(self._choose_download_directory)
+        download_layout.addWidget(choose_directory)
+        open_directory = QPushButton("Open folder")
+        open_directory.clicked.connect(self._open_download_directory)
+        download_layout.addWidget(open_directory)
 
         self.keep_on_top_checkbox = QCheckBox("Keep on top")
         self.keep_on_top_checkbox.setToolTip("Keep the application on top of all windows")
@@ -4006,11 +4344,12 @@ class IPTVPlayerApp(QMainWindow):
         # Keep the Settings page in the exact functional order shown to the user.
         self.settings_layout.addWidget(self.account_controls,                0, 0, 1, 2)
         self.settings_layout.addWidget(self.content_group_box,               1, 0, 1, 2)
-        self.settings_layout.addWidget(self.window_behavior_group_box,       2, 0, 1, 2)
-        self.settings_layout.addWidget(self.sorting_group_box,               3, 0, 1, 2)
-        self.settings_layout.addWidget(self.player_group_box,                4, 0, 1, 2)
-        self.settings_layout.addWidget(self.advanced_settings_group_box,     5, 0, 1, 2)
-        self.settings_layout.addWidget(self.updates_group_box,               6, 0, 1, 2)
+        self.settings_layout.addWidget(self.download_group_box,              2, 0, 1, 2)
+        self.settings_layout.addWidget(self.window_behavior_group_box,       3, 0, 1, 2)
+        self.settings_layout.addWidget(self.sorting_group_box,               4, 0, 1, 2)
+        self.settings_layout.addWidget(self.player_group_box,                5, 0, 1, 2)
+        self.settings_layout.addWidget(self.advanced_settings_group_box,     6, 0, 1, 2)
+        self.settings_layout.addWidget(self.updates_group_box,               7, 0, 1, 2)
 
     def load_default_content(self):
         # Content visibility belongs to an IPTV account. Until an account becomes
@@ -4078,6 +4417,9 @@ class IPTVPlayerApp(QMainWindow):
 
     def _apply_content_visibility(self):
         """Apply content and auxiliary visibility while always retaining Settings."""
+        self.tab_widget.setTabVisible(
+            self.tab_widget.indexOf(self.browse_tab), any(self.content_enabled.values())
+        )
         for stream_type, tab in self.content_tabs.items():
             self.tab_widget.setTabVisible(
                 self.tab_widget.indexOf(tab),
@@ -4093,6 +4435,8 @@ class IPTVPlayerApp(QMainWindow):
         self.tab_widget.setTabVisible(
             self.tab_widget.indexOf(self.info_tab), self.tab_visibility['Info']
         )
+        if hasattr(self, "navigation_buttons"):
+            self._refresh_navigation_bar()
 
     def toggle_tab_visibility(self, tab_key, state):
         """Hide an auxiliary tab without affecting catalogue loads or History data."""
@@ -4814,6 +5158,11 @@ class IPTVPlayerApp(QMainWindow):
     def _on_current_tab_changed(self, index):
         """Apply tab-specific refresh and temporary sorting behavior."""
         logging.debug("Active tab changed: %s", self.tab_widget.tabText(index))
+        if hasattr(self, "navigation_buttons"):
+            self._refresh_navigation_bar()
+        if self.tab_widget.widget(index) is getattr(self, "browse_tab", None):
+            if hasattr(self, "browse_catalog"):
+                self._refresh_browse_catalog()
         if (
             not self._restoring_tab_preferences
             and self.default_tab_key == LAST_SELECTED_TAB
@@ -5013,6 +5362,8 @@ class IPTVPlayerApp(QMainWindow):
             self._catalog_installing = False
             if view_state:
                 restore_catalog_view(self, view_state)
+            if hasattr(self, "browse_catalog"):
+                self._refresh_browse_catalog()
         finally:
             blockers.clear()
             self._catalog_installing = False
@@ -5186,6 +5537,27 @@ class IPTVPlayerApp(QMainWindow):
     def process_vod_info(self, vod_info, vod_data, generation=None):
         if not self._is_current_info_request("Movies", generation):
             return
+        has_provider_info = bool(vod_info)
+        list_widget = self.streaming_list_widgets["Movies"]
+        selected = list_widget.currentItem()
+        catalog = selected.data(Qt.UserRole) if selected is not None else {}
+        sources = (vod_info, vod_data, catalog)
+        vod_info = dict(vod_info)
+        for field, aliases in {
+            "name": ("name", "title"),
+            "movie_image": ("movie_image", "stream_icon", "cover"),
+            "releasedate": ("releasedate", "releaseDate", "release_date"),
+            "country": ("country",),
+            "genre": ("genre",),
+            "duration": ("duration",),
+            "rating": ("rating",),
+            "director": ("director",),
+            "actors": ("actors", "cast"),
+            "description": ("description", "plot"),
+            "youtube_trailer": ("youtube_trailer",),
+            "tmdb_id": ("tmdb_id", "tmdb"),
+        }.items():
+            vod_info[field] = metadata_value(sources, *aliases)
         movie_img_url = vod_info.get('movie_image', 0)
 
         self.fetch_image(movie_img_url, 'Movies', generation)
@@ -5239,7 +5611,7 @@ class IPTVPlayerApp(QMainWindow):
             "movie", tmdb_code, generation, dict(vod_info)
         )
 
-        if not vod_info:
+        if not has_provider_info:
             print(f"VOD info was empty: {vod_info}")
             self.set_progress_bar(100, "Failed loading Movie info", "error")
         else:
@@ -5306,8 +5678,31 @@ class IPTVPlayerApp(QMainWindow):
             return
 
         provider_info = series_info_data.get('info') or {}
-        if isinstance(provider_info, dict) and provider_info.get('plot'):
-            self.series_info_box._series_synopsis = provider_info['plot']
+        if not isinstance(provider_info, dict):
+            provider_info = {}
+        selected = self.streaming_list_widgets['Series'].currentItem()
+        catalog = (
+            self.current_series_entry if self.series_navigation_level > 0
+            else selected.data(Qt.UserRole) if selected is not None else {}
+        )
+        sources = (provider_info, catalog)
+        series_info = dict(provider_info)
+        for field, aliases in {
+            "name": ("name", "title"),
+            "cover": ("cover", "stream_icon", "movie_image"),
+            "releaseDate": ("releaseDate", "releasedate", "release_date"),
+            "genre": ("genre",),
+            "episode_run_time": ("episode_run_time", "duration"),
+            "rating": ("rating",),
+            "director": ("director",),
+            "cast": ("cast", "actors"),
+            "plot": ("plot", "description"),
+            "youtube_trailer": ("youtube_trailer",),
+            "tmdb": ("tmdb", "tmdb_id"),
+        }.items():
+            series_info[field] = metadata_value(sources, *aliases)
+        if series_info.get('plot'):
+            self.series_info_box._series_synopsis = series_info['plot']
         self._update_series_description()
 
         if is_show_request:
@@ -5352,7 +5747,6 @@ class IPTVPlayerApp(QMainWindow):
 
         # Otherwise request came from single click to show only series info
         else:
-            series_info = series_info_data['info']
             if self.series_navigation_level > 0 and self.current_series_entry:
                 # Catalogue restoration can reset the entire details panel,
                 # including its favorite action, while keeping episode rows.
@@ -5419,7 +5813,7 @@ class IPTVPlayerApp(QMainWindow):
                 "tv", tmdb_code, generation, dict(series_info)
             )
 
-            if not series_info:
+            if not provider_info:
                 self.set_progress_bar(100, "Failed loading Series info", "error")
             else:
                 self.set_progress_bar(100, "Loaded Series info")
@@ -5718,6 +6112,18 @@ class IPTVPlayerApp(QMainWindow):
         if list_widget is None:
             return
         enabled = self._favorite_reordering_enabled(stream_type)
+        if stream_type in ('Movies', 'Series'):
+            desired_view = QListView.ListMode if enabled else QListView.IconMode
+            if list_widget.viewMode() != desired_view:
+                list_widget.setViewMode(desired_view)
+                list_widget.setResizeMode(QListView.Adjust)
+                list_widget.setMovement(QListView.Static)
+                list_widget.setGridSize(QSize() if enabled else QSize(160, 270))
+                list_widget.setUniformItemSizes(not enabled)
+                list_widget.setItemDelegate(
+                    list_widget._compact_delegate if enabled
+                    else list_widget._poster_delegate
+                )
         mode = (
             QtWidgets.QAbstractItemView.InternalMove
             if enabled else QtWidgets.QAbstractItemView.NoDragDrop

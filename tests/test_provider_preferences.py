@@ -6,6 +6,7 @@ import unittest
 from iptv_player.storage.provider_preferences import (
     load_provider_preferences,
     provider_preferences_file,
+    save_browse_sort_preference,
     save_provider_preferences,
 )
 
@@ -51,6 +52,7 @@ class ProviderPreferencesTests(unittest.TestCase):
                     ],
                     "default_tab": "Movies",
                     "last_selected_tab": "Series",
+                    "browse_sort": "disabled",
                 },
             )
 
@@ -75,6 +77,7 @@ class ProviderPreferencesTests(unittest.TestCase):
                 json.dumps({
                     "hidden_categories": [],
                     "category_sorting": "invalid",
+                    "browse_sort": "not-a-mode",
                 }),
                 encoding="utf-8",
             )
@@ -89,6 +92,7 @@ class ProviderPreferencesTests(unittest.TestCase):
                     "tab_order": [],
                     "default_tab": "History",
                     "last_selected_tab": "History",
+                    "browse_sort": "disabled",
                 },
             )
 
@@ -109,6 +113,24 @@ class ProviderPreferencesTests(unittest.TestCase):
                 filename.write_text(json.dumps({'tab_visibility': value}), encoding='utf-8')
                 self.assertEqual(load_provider_preferences(filename)['tab_visibility'],
                                  {'History': True, 'Info': True})
+
+    def test_browse_sort_survives_other_preference_writes_and_is_account_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.json"
+            second = Path(directory) / "second.json"
+            save_provider_preferences(first, {}, {}, {"Movies": True})
+            save_browse_sort_preference(first, "rating_desc")
+            save_provider_preferences(first, {"LIVE": ["1"]}, {}, {"Movies": True})
+            self.assertEqual(load_provider_preferences(first)["browse_sort"], "rating_desc")
+            self.assertEqual(load_provider_preferences(second)["browse_sort"], "disabled")
+
+    def test_browse_sort_does_not_overwrite_malformed_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "provider.json"
+            filename.write_text("{broken", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                save_browse_sort_preference(filename, "a_z")
+            self.assertEqual(filename.read_text(encoding="utf-8"), "{broken")
 
 
 if __name__ == "__main__":

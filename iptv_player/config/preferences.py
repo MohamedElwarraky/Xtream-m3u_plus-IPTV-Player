@@ -55,6 +55,31 @@ def save_player_preference(filename, command, last_external_command=""):
     write_config_file(filename, config)
 
 
+def _read_download_config(filename):
+    config = configparser.ConfigParser()
+    try:
+        with open(filename, "r") as stream:
+            config.read_file(stream)
+    except FileNotFoundError:
+        pass
+    return config
+
+
+def load_download_directory(filename):
+    """Load the selected download folder, or an empty string if unset."""
+    config = _read_download_config(filename)
+    return config.get("Downloads", "directory", fallback="")
+
+
+def save_download_directory(filename, directory):
+    """Save the folder without overwriting a malformed configuration."""
+    config = _read_download_config(filename)
+    if not config.has_section("Downloads"):
+        config.add_section("Downloads")
+    config.set("Downloads", "directory", str(directory).replace("%", "%%"))
+    write_config_file(filename, config)
+
+
 def load_auto_update_preference(filename):
     """Return the saved automatic update choice, or None when absent."""
     try:

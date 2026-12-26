@@ -4,6 +4,8 @@ import math
 
 from iptv_player.utils.search import normalize_search_text
 
+BROWSE_SORT_MODES = ("disabled", "a_z", "z_a", "rating_desc", "rating_asc")
+
 
 def provider_rating(entry):
     """Read catalogue ratings only, normalizing the five-point fallback to ten."""

@@ -33,6 +33,22 @@ def safe_download_filename(title, fallback="download-links", extension=".txt"):
     return f"{cleaned or fallback}{extension}"
 
 
+def episode_download_title(series_title, season, episode):
+    """Include series and season context in a downloaded episode's filename."""
+    parts = [str(series_title or "").strip()]
+    if season not in (None, ""):
+        parts.append(_season_label(season))
+    number = (
+        episode.get("episode_num")
+        or episode.get("episode_number")
+        or episode.get("episode")
+    )
+    if number not in (None, ""):
+        parts.append(f"Episode {_number_label(number)}")
+    parts.append(str(episode.get("title") or episode.get("name") or "Episode").strip())
+    return " - ".join(part for part in parts if part)
+
+
 def download_link_text(urls):
     """Serialize valid URLs as one link per line."""
     return "\n".join(str(url).strip() for url in urls if str(url).strip())

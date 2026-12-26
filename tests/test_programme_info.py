@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from PyQt5.QtWidgets import QApplication
-from iptv_player.programme_info import ProgrammeInfoService, programme_payload, programme_html
+from iptv_player.programme_info import (
+    ProgrammeInfoService, metadata_value, programme_payload, programme_html,
+)
 
 
 class ProgrammeInformationTests(unittest.TestCase):
@@ -19,6 +21,12 @@ class ProgrammeInformationTests(unittest.TestCase):
         service = ProgrammeInfoService(pool, deliver)
         service.register("A", "https://a.test", "user", "password", "Agent A", 60)
         return service, pool, deliver
+
+    def test_metadata_falls_back_to_provider_aliases_and_catalog(self):
+        sources = ({"actors": ""}, {"cast": "Provider cast"},
+                   {"actors": "Catalog cast", "plot": "Catalog plot"})
+        self.assertEqual(metadata_value(sources, "actors", "cast"), "Provider cast")
+        self.assertEqual(metadata_value(sources, "description", "plot"), "Catalog plot")
 
     def request(self, kind="Movies", item_id="1", episode="11", token="request-1", account="A"):
         return {"request_id": token, "generation": 2, "history": {

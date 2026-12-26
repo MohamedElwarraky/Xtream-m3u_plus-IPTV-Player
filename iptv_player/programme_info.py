@@ -29,6 +29,18 @@ def episode_summary(episode):
     return info.get("plot") or info.get("description") or ""
 
 
+def metadata_value(sources, *keys):
+    """Prefer detail metadata, then catalog data, across provider field aliases."""
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in keys:
+            value = source.get(key)
+            if value not in (None, "", 0, "0", "—"):
+                return value
+    return ""
+
+
 def programme_payload(kind, data, history, offset=0):
     """Keep descriptions as plain text and distinguish episode and series plots."""
     result = {"kind": kind, "title": history.get("title", ""), "summary": ""}

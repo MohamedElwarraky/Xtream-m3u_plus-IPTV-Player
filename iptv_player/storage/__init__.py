@@ -29,6 +29,7 @@ from .history import (
 from .provider_preferences import (
     load_provider_preferences,
     provider_preferences_file,
+    save_browse_sort_preference,
     save_provider_preferences,
 )
 
@@ -57,6 +58,7 @@ __all__ = (
     "resume_position",
     "set_custom_category_membership",
     "set_favorite",
+    "save_browse_sort_preference",
     "save_provider_preferences",
     "write_json_file",
 )

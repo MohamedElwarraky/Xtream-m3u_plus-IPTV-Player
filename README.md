@@ -17,7 +17,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 
 - **Windows, macOS, and Linux support**
 - **Xtream account support:** Sign in manually or extract credentials from an Xtream M3U Plus `get.php` URL.
-- **Independent account profiles:** Keep favorites, hidden categories, content tabs, EPG offsets, tab layout, startup tab, and cached catalogs separate for each provider.
+- **Independent account profiles:** Keep favorites, hidden categories, content choices, EPG offsets, startup page, and cached catalogs separate for each provider.
 - **Live TV, Movies, and Series:** Browse large categorized catalogs with search, per-list sorting, item counts, multi-selection, detailed information, and customizable favorite order.
 - **EPG:** View program schedules and expandable descriptions with an account-specific time offset.
 - **History and playback resume:** Return directly to recently played content, resume supported media, and automatically remove unavailable entries.
@@ -26,7 +26,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 - **TMDB metadata:** Optionally fill missing Movie and Series details, posters, and trailers with a personal API Read Access Token.
 - **Link and M3U export:** Export individual items, multiple selections, or categories as copied URLs, readable text files, or M3U playlists, with safeguards for large provider requests.
 - **Media downloads:** Queue individual movies and series episodes for download, with progress and cancellation.
-- **Personalized interface:** Reorder tabs, choose the startup tab, resize columns, and use Light, Dark, or System themes.
+- **Personalized interface:** Choose the startup page, resize columns, and use Light, Dark, or System themes.
 - **Update notifications:** Check manually or automatically for stable releases; beta builds can also follow newer beta versions.
 - **Cross-platform build scripts:** Create Windows, macOS, and Linux packages from isolated local Python environments.
 
@@ -51,7 +51,8 @@ For external playback, the following players are supported:
   - [Custom categories](#custom-categories)
   - [Switching accounts](#switching-accounts)
   - [Exporting links and M3U playlists](#exporting-links-and-m3u-playlists)
-  - [Downloading movies and episodes](#downloading-movies-and-episodes)
+  - [Downloading movies and series](#downloading-movies-and-series)
+- [Desktop features to mirror on Android](#desktop-features-to-mirror-on-android)
 - [History tab](#history-tab)
 - [Info tab](#info-tab)
 - [Settings](#settings)
@@ -80,11 +81,15 @@ If macOS blocks the launch and you trust the copy you downloaded:
 
 ## Main interface
 
-The main interface is organized into six tabs: **Live**, **Movies**, **Series**, **History**, **Info**, and **Settings**.
+The main **Browse** screen shows horizontal rows for provider categories.
+Use the menu at the top right to open **Watch history**, **Account info**,
+**Downloads**, **Catalog tools**, or **Settings**. On other pages, use
+**Browse** at the top to return. The startup page can be chosen under
+**Settings → Content**, including an option to restore the last selected page;
+existing account preferences are preserved.
 
-Tabs can be reordered by dragging them. Their order is saved independently for each IPTV account. The tab shown at startup can be selected with **Default tab** under **Settings → Content**, including an option to restore the last selected tab.
-
-The **Live**, **Movies**, and **Series** tabs all use the same three-column layout:
+Select a card or open **Catalog tools** from the menu to reach the existing
+Live, Movies, or Series three-column view:
 - **Left column:** categories
 - **Middle column:** items available in the selected category
 - **Right column:** information about the currently selected item
@@ -97,6 +102,20 @@ Both the category and content lists include a **search bar**, a **clear search**
 The first column also includes a **Categories** button that lets you choose which categories are visible.
 
 ![Main interface showing the common three-column layout used by Live, Movies and Series](screenshots/main-interface.png)
+
+### Browse
+
+Filter by content type, favorites, category, or search; use the arrows on a
+row to see more items. Click a category heading or **View all**, or choose a
+category from the filter, to open its vertically scrolling grid. Use **All
+categories** to return to the rows. The **Sort** selector orders items in each
+row and category grid by provider order, A–Z, Z–A, or provider rating (high or
+low first). Unrated items remain last when sorting by rating. The choice is
+remembered per account and does not change the separate catalog-list sorting
+settings. Select a card to open its existing
+information panel and playback controls. Right-click a movie or series card,
+or its row heading, to download the selection or the shown row. Hidden provider
+categories remain hidden.
 
 ### Custom categories
 
@@ -120,7 +139,7 @@ When **Default order** is selected and the content search is empty, items inside
 
 ### Switching accounts
 
-When two or more IPTV accounts are configured, an account selector appears above the tabs for quick switching. It remains hidden when only one account exists.
+When two or more IPTV accounts are configured, an account selector appears above the content for quick switching. It remains hidden when only one account exists.
 
 Open the account selector and hover over an account to see its last known host, timezone, status, expiry, connection limit, active connections and refresh time. Opening the selector refreshes metadata for all accounts in the background, without loading their catalogues. Cached information stays visible while loading. Repeated openings are limited to one request per account every 30 seconds; hovering does not send requests. Active connections are the last recorded value, not a live count. Accounts without cached information show a loading message until their metadata arrives.
 
@@ -142,11 +161,17 @@ Selecting **All** takes priority over any other selected category. Complete `All
 
 ![Export context menu](screenshots/export-context-menu.png)
 
-### Downloading movies and episodes
+### Downloading movies and series
 
-Right-click one or more movies, or individual episodes at the episode level,
-and choose **Download selected media…**. Choose a destination folder; the
-**Downloads** button beside the status bar opens the queue. Downloads run one
+Right-click one or more movies, series, seasons, or episodes and choose
+**Download selected media…**. You can also right-click one or more movie or
+series categories and choose **Download category media…**. Complete series
+are resolved sequentially and use the same provider-request limits as link
+exports; downloads from **All** require the corresponding advanced setting.
+Choose a folder under **Settings → Downloads**, or select it when prompted for
+the first download. The folder is remembered for future downloads and can be
+opened or changed in Settings. If it is unavailable, choose another folder.
+The menu's **Downloads** action or the button beside the status bar opens the queue. Downloads run one
 at a time. The active download shows transferred and total size, recent speed,
 elapsed time, and estimated time remaining. Total size and remaining time are
 shown as unknown when the provider does not supply a usable file size.
@@ -160,9 +185,45 @@ possible. Completed downloads are linked to the account that downloaded them.
 When playing the same movie or episode, the local file is used if it still
 exists; otherwise playback uses the provider stream. The queue is not restored
 after exiting. Files downloaded before location tracking was added are not
-linked automatically. Direct HTTP/HTTPS media
-files are supported; HLS playlists, live recording, and whole-series downloads
-are not supported. Download only content you are authorized to save.
+linked automatically; files copied into the folder are not automatically
+matched to catalog items. Existing indexed files remain linked when the folder
+changes. Direct HTTP/HTTPS media
+files are supported; HLS playlists and live recording are not supported.
+Download only content you are authorized to save.
+
+### Desktop features to mirror on Android
+
+This is a behavior reference for the Android app, not a claim that the Android
+version already implements every feature:
+
+- **Browse:** Use dark category rows with posters or logo/initial placeholders,
+  content-type and favorites filters, a debounced search, and a category
+  selector. Rows scroll horizontally; selecting a heading or category opens a
+  vertically scrolling grid, with a way back to all rows. Hidden provider
+  categories stay hidden.
+- **Large catalogs:** Index searchable names when loading a playlist, load
+  artwork asynchronously, and render only visible rows and cards in both the
+  home view and category grid.
+- **Browse sorting:** Apply provider order, A–Z, Z–A, or provider rating
+  (highest/lowest first) to items within each category row and grid. Keep
+  unrated items last and preserve their provider order. Remember the Browse
+  choice per account; it is independent of the detailed catalog-list sort.
+- **Details:** Show available artwork, title, description, cast, director,
+  genre, rating, and release date for movies and series. Optional TMDB
+  enrichment fills missing metadata while retaining provider artwork priority.
+- **Bulk downloads:** Allow movie, episode, season, series, and category
+  downloads. Resolve series episodes in season order, deduplicate media IDs,
+  honor the existing limits for large provider requests, and queue downloads
+  sequentially.
+- **Download management:** Remember the chosen download folder; report an
+  unavailable folder rather than silently switching locations. Show transferred
+  and total size, speed, elapsed time, and remaining time when known. Allow
+  cancellation and reopening the download window while the app remains running.
+- **Local-first playback:** Index completed movie and episode files by account,
+  content type, and media ID. Play the indexed file when it exists; otherwise
+  use the provider URL. Existing indexed files continue working after changing
+  the download folder. Files copied into a folder are not automatically
+  matched, and the desktop queue does not resume after the app exits.
 
 ## History tab
 
@@ -247,16 +308,16 @@ If none of these formats work, please open an issue on the v3 repository: [Issue
 
 The **LIVE**, **Movies**, and **Series** options control which content sections are displayed. Disabled content types are also hidden from related parts of the application, such as History.
 
-The **History** and **Info** options hide or show their tabs independently, without
+The **History** and **Info** options hide or show their menu entries independently, without
 reloading the provider catalogue. Hiding History does not stop recording viewed
 items or playback positions, and does not disable playback resume. These choices
 are saved per IPTV account, alongside the content options. All five options appear
 in this order: **LIVE**, **Movies**, **Series**, **History**, **Info**.
 
-The **Default tab** setting selects the tab opened for each IPTV account. Choose **Last selected tab** to restore the most recently used tab for that account.
+The **Startup page** setting selects the page opened for each IPTV account. Choose **Last selected tab** to restore the most recently used page for that account.
 
-Only visible tabs can be selected as the default. If the chosen tab is hidden,
-the application falls back to a visible tab. **Settings** always remains available.
+Only visible pages can be selected as the default. If the chosen page is hidden,
+the application falls back to a visible page. **Settings** always remains available.
 
 ### Window behavior
 

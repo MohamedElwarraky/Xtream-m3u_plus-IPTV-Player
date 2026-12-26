@@ -2,6 +2,7 @@ import configparser
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from iptv_player.config.preferences import (
     INTERNAL_VLC_COMMAND,
@@ -9,6 +10,7 @@ from iptv_player.config.preferences import (
     load_auto_update_preference,
     load_beta_update_preference,
     load_content_preferences,
+    load_download_directory,
     remove_content_preferences,
     load_player_preference,
     load_sorting_preference,
@@ -16,6 +18,7 @@ from iptv_player.config.preferences import (
     save_auto_update_preference,
     save_beta_update_preference,
     save_content_preferences,
+    save_download_directory,
     save_player_preference,
     save_sorting_preference,
     save_theme_preference,
@@ -23,6 +26,29 @@ from iptv_player.config.preferences import (
 
 
 class ApplicationPreferenceTests(unittest.TestCase):
+    def test_download_directory_persists_without_changing_other_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "userdata.ini"
+            save_theme_preference(filename, "Dark")
+            folder = str(Path(directory) / "100% films")
+            self.assertEqual(load_download_directory(filename), "")
+            save_download_directory(filename, folder)
+            self.assertEqual(load_download_directory(filename), folder)
+            self.assertEqual(load_theme_preference(filename), "Dark")
+
+    def test_download_directory_save_does_not_overwrite_malformed_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "userdata.ini"
+            filename.write_text("[broken\n", encoding="utf-8")
+            with self.assertRaises(configparser.Error):
+                save_download_directory(filename, directory)
+            self.assertEqual(filename.read_text(encoding="utf-8"), "[broken\n")
+
+    def test_download_directory_does_not_ignore_config_read_errors(self):
+        with patch("builtins.open", side_effect=PermissionError("access denied")):
+            with self.assertRaises(PermissionError):
+                save_download_directory("userdata.ini", "folder")
+
     def test_missing_player_preference_is_unconfigured(self):
         with tempfile.TemporaryDirectory() as directory:
             filename = Path(directory) / "userdata.ini"

@@ -53,6 +53,7 @@ class TabVisibilityTests(unittest.TestCase):
         h.tab_widget = QTabWidget()
         self.addCleanup(h.tab_widget.close)
         h.content_tabs = {key: QWidget() for key in CONTENT_TYPES}
+        h.browse_tab = QWidget()
         h.history_tab, h.info_tab, h.settings_tab = QWidget(), QWidget(), QWidget()
         for key, tab in h._tab_widgets_by_key().items():
             h.tab_widget.addTab(tab, key)
