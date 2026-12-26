@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from iptv_player.config.accounts import load_accounts, load_startup_account
+from iptv_player.config.accounts import load_accounts, load_startup_account, save_account
 from iptv_player.config.migrations import (
     migrate_legacy_player_volume,
     migrate_user_data_file,
@@ -20,6 +20,25 @@ URL_FORMATS = {
 
 
 class ConfigurationMigrationTests(unittest.TestCase):
+    def test_first_account_default_applies_only_to_new_installations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            new_file = Path(directory) / "new.ini"
+            existing_file = Path(directory) / "existing.ini"
+            existing_file.write_text(
+                "[Application]\nconfig_schema_version=4\n"
+                "[Startup credentials]\nstartup_account_id=\n",
+                encoding="utf-8",
+            )
+            for file_path in (new_file, existing_file):
+                migrate_user_data_file(str(file_path), URL_FORMATS, 5)
+                migrate_user_data_file(str(file_path), URL_FORMATS, 5)
+                save_account(
+                    str(file_path), "m3u_plus", "First", ["url", "l", "m", "s"]
+                )
+
+            self.assertEqual(load_startup_account(str(new_file)), "First")
+            self.assertEqual(load_startup_account(str(existing_file)), "None")
+
     def test_migrates_legacy_content_and_missing_url_formats(self):
         with tempfile.TemporaryDirectory() as directory:
             file_path = Path(directory) / "userdata.ini"
@@ -109,7 +128,7 @@ class ConfigurationMigrationTests(unittest.TestCase):
                 "iptv_player.config.migrations.save_provider_preferences",
                 side_effect=OSError("read-only destination"),
             ):
-                migrate_user_data_file(str(file_path), URL_FORMATS, 4)
+                migrate_user_data_file(str(file_path), URL_FORMATS, 5)
 
             config = configparser.ConfigParser()
             config.read(file_path)
@@ -118,6 +137,9 @@ class ConfigurationMigrationTests(unittest.TestCase):
             )
             self.assertTrue(
                 config.has_option("Account:account123", "hidden_categories")
+            )
+            self.assertFalse(
+                config.has_option("Startup credentials", "startup_choice_initialized")
             )
 
     def test_preserves_newer_schema_versions(self):

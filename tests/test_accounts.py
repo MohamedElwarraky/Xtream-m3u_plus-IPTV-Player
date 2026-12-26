@@ -17,6 +17,42 @@ from iptv_player.config.accounts import (
 
 
 class AccountStorageTests(unittest.TestCase):
+    def test_first_account_becomes_startup_account_only_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = str(Path(directory) / "userdata.ini")
+            credentials = ["url", "live", "movie", "series"]
+
+            save_account(file_path, "m3u_plus", "First", credentials)
+            self.assertEqual(load_startup_account(file_path), "First")
+
+            save_account(file_path, "m3u_plus", "Second", credentials)
+            self.assertEqual(load_startup_account(file_path), "First")
+
+            save_startup_account(file_path, "None")
+            delete_account(file_path, "First")
+            delete_account(file_path, "Second")
+            save_account(file_path, "m3u_plus", "Third", credentials)
+            self.assertEqual(load_startup_account(file_path), "None")
+
+    def test_existing_accounts_without_startup_selection_are_not_changed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = Path(directory) / "userdata.ini"
+            file_path.write_text(
+                "[Account:existing]\n"
+                "name=Existing\ncredentials=m3u_plus|url|live|movie|series\n"
+                "[Startup credentials]\nstartup_account_id=\n",
+                encoding="utf-8",
+            )
+            save_account(str(file_path), "m3u_plus", "New", ["url", "l", "m", "s"])
+            self.assertEqual(load_startup_account(str(file_path)), "None")
+
+    def test_explicit_none_before_adding_account_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = str(Path(directory) / "userdata.ini")
+            save_startup_account(file_path, "None")
+            save_account(file_path, "m3u_plus", "First", ["url", "l", "m", "s"])
+            self.assertEqual(load_startup_account(file_path), "None")
+
     def test_rejects_only_reserved_or_multiline_account_names(self):
         self.assertIsNotNone(account_name_error("None"))
         self.assertIsNotNone(account_name_error("two\nlines"))

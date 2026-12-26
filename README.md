@@ -25,6 +25,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 - **External player support:** Open content in VLC, SMPlayer, or another installed media player.
 - **TMDB metadata:** Optionally fill missing Movie and Series details, posters, and trailers with a personal API Read Access Token.
 - **Link and M3U export:** Export individual items, multiple selections, or categories as copied URLs, readable text files, or M3U playlists, with safeguards for large provider requests.
+- **Media downloads:** Queue individual movies and series episodes for download, with progress and cancellation.
 - **Personalized interface:** Reorder tabs, choose the startup tab, resize columns, and use Light, Dark, or System themes.
 - **Update notifications:** Check manually or automatically for stable releases; beta builds can also follow newer beta versions.
 - **Cross-platform build scripts:** Create Windows, macOS, and Linux packages from isolated local Python environments.
@@ -50,6 +51,7 @@ For external playback, the following players are supported:
   - [Custom categories](#custom-categories)
   - [Switching accounts](#switching-accounts)
   - [Exporting links and M3U playlists](#exporting-links-and-m3u-playlists)
+  - [Downloading movies and episodes](#downloading-movies-and-episodes)
 - [History tab](#history-tab)
 - [Info tab](#info-tab)
 - [Settings](#settings)
@@ -140,6 +142,28 @@ Selecting **All** takes priority over any other selected category. Complete `All
 
 ![Export context menu](screenshots/export-context-menu.png)
 
+### Downloading movies and episodes
+
+Right-click one or more movies, or individual episodes at the episode level,
+and choose **Download selected media…**. Choose a destination folder; the
+**Downloads** button beside the status bar opens the queue. Downloads run one
+at a time. The active download shows transferred and total size, recent speed,
+elapsed time, and estimated time remaining. Total size and remaining time are
+shown as unknown when the provider does not supply a usable file size.
+Select queued or active items and choose **Cancel selected** to
+cancel them. Closing the queue window does not stop downloads. To exit while
+downloads are active, cancel them and wait for cancellation to finish. Use the
+**Downloads** button to reopen the queue.
+
+Existing files are never overwritten, and incomplete files are removed when
+possible. Completed downloads are linked to the account that downloaded them.
+When playing the same movie or episode, the local file is used if it still
+exists; otherwise playback uses the provider stream. The queue is not restored
+after exiting. Files downloaded before location tracking was added are not
+linked automatically. Direct HTTP/HTTPS media
+files are supported; HLS playlists, live recording, and whole-series downloads
+are not supported. Download only content you are authorized to save.
+
 ## History tab
 
 The **History** tab keeps track of recently viewed content and separates it into **Live**, **Movies**, and **Series**.
@@ -210,7 +234,7 @@ Each account can use its own **EPG time offset** to correct schedule times by up
 
 - **Account User-Agent:** In **IPTV accounts**, add or edit an account and use the settings button to prefill **Default (recommended)** or **VLC**, or enter a custom value directly. The field always remains editable. Existing accounts retain their previously configured value. **Test connection** uses the selected value.
 
-The **Startup account** selects which account should be loaded when the application starts. The **Active account** can be used to switch immediately between configured IPTV accounts.
+The first account saved on a new installation is selected as the **Startup account** and loads on the next launch. You can change this selection or choose **None** in Settings. Existing installations retain their startup choice. The **Active account** can be used to switch immediately between configured IPTV accounts.
 
 **My Live TV doesn't work, but Movies and Series do. How can I fix this?**
 
@@ -413,6 +437,9 @@ PyInstaller and the application dependencies within the version bounds in
 `requirements-build.txt`. Already compatible indirect dependencies are retained.
 The scripts check dependency compatibility before building and use only that
 isolated environment.
+PyQt5 is restricted to 5.15.11 because 5.15.12 registers its embedded Qt
+configuration with unsafe data lifetime; later releases should be evaluated
+before relaxing this bound.
 An Internet connection is required the first time. Delete `.venv` to recreate it
 after changing the installed Python version. No Python packages need to be
 installed globally.
@@ -439,6 +466,13 @@ build_IPTV_Player_Win.bat
 ```
 
 The generated files are written to the `dist` directory.
+Rebuilding replaces the executable but preserves existing files in `dist`,
+including accounts and settings saved there. On Windows, the app uses its
+current working directory for user data; launch it from the same directory to
+reuse the same accounts. Choose an existing account under **Settings > Startup
+account** to load it automatically. `userdata.ini` contains account
+credentials; keep it private and share only the executable, not the entire
+`dist` folder.
 
 </details>
 

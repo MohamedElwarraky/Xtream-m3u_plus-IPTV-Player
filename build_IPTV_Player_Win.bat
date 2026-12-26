@@ -71,11 +71,8 @@ IF EXIST %BUILD_PATH% (
   rmdir /s /q %BUILD_PATH%
 )
 
-REM Clean previous dist folder
-IF EXIST %DIST_PATH% (
-  echo Deleting existing dist directory: %DIST_PATH%
-  rmdir /s /q %DIST_PATH%
-)
+REM Preserve dist: it can contain accounts and other data saved by the app.
+REM PyInstaller replaces the executable without removing the rest of the folder.
 
 REM PyInstaller writes specification files beside the script; remove stale variants.
 IF EXIST "IPTV.Player.spec" del /q "IPTV.Player.spec"

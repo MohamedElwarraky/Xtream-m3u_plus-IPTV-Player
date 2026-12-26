@@ -17,6 +17,7 @@ from iptv_player.storage.provider_preferences import (
 
 def migrate_user_data_file(file_path, default_url_formats, current_schema_version):
     """Upgrade a user configuration without changing established preferences."""
+    existing_installation = path.isfile(file_path)
     legacy_account_names = _read_legacy_account_names(file_path)
     config = configparser.ConfigParser()
     try:
@@ -55,6 +56,11 @@ def migrate_user_data_file(file_path, default_url_formats, current_schema_versio
     ):
         # Keep the migration pending so it is retried on the next launch.
         target_schema_version = min(target_schema_version, 3)
+
+    if target_schema_version >= 5 and stored_schema_version < 5 and existing_installation:
+        if "Startup credentials" not in config:
+            config["Startup credentials"] = {}
+        config["Startup credentials"]["startup_choice_initialized"] = "true"
 
     if "Application" not in config:
         config["Application"] = {}

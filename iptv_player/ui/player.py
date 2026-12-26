@@ -1595,11 +1595,28 @@ class EmbeddedPlayerWindow(QMainWindow):
                 self._current_history
             )
 
+    def register_completed_download(self, download):
+        """Update matching playlist entries without interrupting playback."""
+        for entry in self._playlist:
+            history = entry.get("history") or {}
+            if (
+                history.get("account_id") != download.get("account_id")
+                or history.get("type") != download.get("content_type")
+                or str(history.get("stream_id", "")) != download.get("stream_id")
+            ):
+                continue
+            stream_url = entry.get("stream_url") or entry.get("url")
+            if stream_url and download.get("destination"):
+                entry["stream_url"] = stream_url
+                entry["url"] = download["destination"]
+
     def _play_current(self):
         if not self._playlist:
             return
         entry = self._playlist[self._current_idx]
         url = entry.get('url')
+        if entry.get('stream_url') and (not url or not path.isfile(url)):
+            url = entry['stream_url']
         if not url:
             # Skip ahead if the entry has no playable URL (e.g. series-level item).
             return

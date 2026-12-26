@@ -107,6 +107,11 @@ from iptv_player.ui.theme import (
     apply_windows_title_bar_theme,
     grayscale_icon,
 )
+from iptv_player.ui.downloads import DownloadsDialog
+from iptv_player.storage.downloads import (
+    account_download_index_file, load_download_index, local_or_stream,
+    prefer_local_playlist, remember_download,
+)
 from iptv_player.ui.dialogs.settings import (
     CategoryVisibilityDialog,
     InternalPlayerSettingsDialog,
@@ -270,6 +275,7 @@ class IPTVPlayerApp(QMainWindow):
         self.provider_preferences_file = ""
         self.cache_file = path.join(self.data_directory, "provider_catalog_cache.json")
         self.history_base_file = path.join(self.data_directory, "provider_history.json")
+        self.download_index_base_file = path.join(self.data_directory, "provider_downloads.json")
         self.history_file = ""
         self.legacy_cache_file = path.join(self.data_directory, "all_cached_data.json")
 
@@ -493,6 +499,54 @@ class IPTVPlayerApp(QMainWindow):
         self.info_tab_layout.addWidget(self.iptv_info_text)
 
         main_widget = QWidget()
+        main_widget.setStyleSheet("""
+            QTabWidget::pane {
+                border: 1px solid palette(mid);
+                border-radius: 6px;
+                top: -1px;
+            }
+            QTabBar::tab {
+                background: palette(button);
+                color: palette(button-text);
+                border: 1px solid palette(mid);
+                border-bottom: none;
+                border-top-left-radius: 5px;
+                border-top-right-radius: 5px;
+                padding: 7px 12px;
+                margin-right: 3px;
+            }
+            QTabBar::tab:selected {
+                background: palette(base);
+                border-bottom: 2px solid palette(highlight);
+            }
+            QLineEdit {
+                border: 1px solid palette(mid);
+                border-radius: 4px;
+                padding: 4px;
+                background: palette(base);
+                color: palette(text);
+                selection-background-color: palette(highlight);
+            }
+            QPushButton {
+                border: 1px solid palette(mid);
+                border-radius: 4px;
+                padding: 4px 6px;
+                background: palette(button);
+                color: palette(button-text);
+            }
+            QPushButton:hover { border-color: palette(highlight); }
+            QPushButton:disabled { color: palette(mid); }
+            QGroupBox {
+                border: 1px solid palette(mid);
+                border-radius: 5px;
+                margin-top: 10px;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 10px;
+                padding: 0 4px;
+            }
+        """)
         self.setCentralWidget(main_widget)
         main_layout = QVBoxLayout(main_widget)
         main_layout.setContentsMargins(10, 10, 10, 10)
@@ -500,7 +554,15 @@ class IPTVPlayerApp(QMainWindow):
 
         main_layout.addWidget(self.account_switcher_bar)
         main_layout.addWidget(self.tab_widget)
-        main_layout.addWidget(self.progress_bar)
+        status_layout = QHBoxLayout()
+        status_layout.addWidget(self.progress_bar, 1)
+        self.downloads_dialog = DownloadsDialog(self)
+        self.downloads_dialog.download_completed.connect(self._remember_download)
+        self.downloads_button = QPushButton("Downloads")
+        self.downloads_button.setToolTip("Show the download queue")
+        self.downloads_button.clicked.connect(self._show_downloads)
+        status_layout.addWidget(self.downloads_button)
+        main_layout.addLayout(status_layout)
 
         # Restore only after every splitter and tab exists. The saved geometry also
         # carries the maximized state, while the splitter states preserve the three
@@ -636,6 +698,7 @@ class IPTVPlayerApp(QMainWindow):
             self.favorites_base_file,
             self.provider_preferences_base_file,
             self.history_base_file,
+            self.download_index_base_file,
         )
         for filename, error in failures:
             logging.warning(
@@ -933,6 +996,18 @@ class IPTVPlayerApp(QMainWindow):
             print(f"Could not save window layout: {e}")
 
     def closeEvent(self, event):
+        downloads_dialog = getattr(self, "downloads_dialog", None)
+        if downloads_dialog is not None and downloads_dialog.has_active_downloads():
+            answer = QMessageBox.question(
+                self, "Downloads in progress",
+                "Cancel all downloads? Close the application once cancellation finishes.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer == QMessageBox.Yes:
+                downloads_dialog.cancel_all()
+                downloads_dialog.show()
+            event.ignore()
+            return
         self.save_window_layout()
         self._stop_embedded_player_process()
         super().closeEvent(event)
@@ -2926,6 +3001,10 @@ class IPTVPlayerApp(QMainWindow):
         copy_action = menu.addAction(copy_label)
         save_action = menu.addAction(save_label)
         m3u_action = menu.addAction(m3u_label)
+        download_action = None
+        if all(request["scope"] in ("movie", "episode") for request in requests):
+            menu.addSeparator()
+            download_action = menu.addAction("Download selected media…")
         selected_action = menu.exec_(list_widget.viewport().mapToGlobal(position))
         if selected_action in custom_actions:
             category_id, selected_ids, enabled = custom_actions[selected_action]
@@ -2945,6 +3024,89 @@ class IPTVPlayerApp(QMainWindow):
             self._export_download_requests(requests, title, "save")
         elif selected_action is m3u_action:
             self._export_download_requests(requests, title, "m3u")
+        elif download_action is not None and selected_action is download_action:
+            self._queue_media_downloads(requests)
+
+    def _queue_media_downloads(self, requests):
+        """Queue selected movies or episodes using the active account settings."""
+        records = []
+        for request in requests:
+            data = request["data"]
+            content_type = "Movies" if request["scope"] == "movie" else "Series"
+            stream_id = data.get("stream_id") or data.get("id")
+            if not self.active_account_id or not stream_id:
+                QMessageBox.warning(
+                    self, "Download unavailable",
+                    "This item has no account or media ID and cannot be linked to playback.",
+                )
+                return
+            if request["scope"] == "movie":
+                url = data.get("url") or self._history_entry_url({
+                    "type": "Movies",
+                    "stream_id": data.get("stream_id"),
+                    "container_extension": data.get("container_extension", ""),
+                })
+            else:
+                url = data.get("url") or self._episode_download_url(data)
+            if not url:
+                QMessageBox.warning(
+                    self, "Download unavailable",
+                    f'No media URL is available for {request["title"]}.',
+                )
+                return
+            records.append((request["title"], url, content_type, str(stream_id)))
+        directory = QFileDialog.getExistingDirectory(self, "Choose download folder")
+        if not directory:
+            return
+        self.downloads_dialog.add_downloads(
+            records, directory, self.current_user_agent, self.active_account_id
+        )
+        self._show_downloads()
+
+    def _show_downloads(self):
+        if self.downloads_dialog.isMinimized():
+            self.downloads_dialog.showNormal()
+        else:
+            self.downloads_dialog.show()
+        self.downloads_dialog.raise_()
+        self.downloads_dialog.activateWindow()
+
+    def _remember_download(self, account_id, content_type, stream_id, destination):
+        try:
+            filename = account_download_index_file(self.download_index_base_file, account_id)
+            remember_download(filename, content_type, stream_id, destination)
+        except (OSError, ValueError) as error:
+            logging.warning("Could not save download location: %s", error)
+            QMessageBox.warning(
+                self, "Download saved but not linked",
+                "The downloaded file was saved, but its location could not be "
+                f"registered for local playback.\n\n{error}",
+            )
+            return
+        if self._embedded_player_command_queue is not None:
+            self._embedded_player_command_queue.put({
+                "command": "download_completed",
+                "account_id": account_id,
+                "content_type": content_type,
+                "stream_id": stream_id,
+                "destination": destination,
+            })
+
+    def _load_download_index(self):
+        if not self.active_account_id:
+            return {}
+        filename = account_download_index_file(
+            self.download_index_base_file, self.active_account_id
+        )
+        try:
+            return load_download_index(filename)
+        except (OSError, ValueError) as error:
+            logging.warning("Could not load download locations: %s", error)
+            QMessageBox.warning(
+                self, "Download locations unavailable",
+                f"Could not load saved download locations. Streaming will be used.\n\n{error}",
+            )
+            return {}
 
     def _custom_membership_changed(self, stream_type, category_id):
         """Invalidate one custom view and refresh its count or contents."""
@@ -6029,7 +6191,7 @@ class IPTVPlayerApp(QMainWindow):
             if 'live' in stream_type or 'movie' in stream_type:
                 history_type = "LIVE" if 'live' in stream_type else "Movies"
                 self.play_item(
-                    clicked_item_data['url'],
+                    clicked_item_data.get('url', ''),
                     clicked_item_data.get('name', clicked_item_text),
                     self._history_metadata(
                         history_type, clicked_item_data, clicked_item_text
@@ -6064,7 +6226,7 @@ class IPTVPlayerApp(QMainWindow):
                 else:
                     # Play episode.
                     self.play_item(
-                        clicked_item_data['url'],
+                        clicked_item_data.get('url', ''),
                         clicked_item_data.get('title', clicked_item_text),
                         self._history_metadata(
                             "Series", clicked_item_data, clicked_item_text
@@ -6371,6 +6533,8 @@ class IPTVPlayerApp(QMainWindow):
         # Drain progress sent by the reusable player before deciding whether the
         # selected media has a resumable position.
         self._process_embedded_player_events()
+        if not url and history_entry and history_entry.get("type") in ("Movies", "Series"):
+            url = local_or_stream(self._load_download_index(), history_entry, url)
         if not url:
             self.animate_progress(0, 100, "Stream URL not found", "error")
 
@@ -6387,7 +6551,8 @@ class IPTVPlayerApp(QMainWindow):
         if self.external_player_command:
             try:
                 history_entry = self._history_with_saved_progress(history_entry)
-                print(f"Going to play: {private_url_log_reference(url)}")
+                reference = "<local file>" if path.isabs(url) else private_url_log_reference(url)
+                print(f"Going to play: {reference}")
 
                 # Embedded VLC marker — short-circuit before constructing any subprocess
                 # command. The marker is set when the user picks "Embedded VLC" in
@@ -6402,6 +6567,8 @@ class IPTVPlayerApp(QMainWindow):
 
                 self.animate_progress(0, 100, "Loading player for streaming")
                 history_entry = self._record_history_access(history_entry)
+                if history_entry and history_entry.get("type") in ("Movies", "Series"):
+                    url = local_or_stream(self._load_download_index(), history_entry, url)
                 launch_external_player(
                     self.external_player_command,
                     url,
@@ -6418,7 +6585,7 @@ class IPTVPlayerApp(QMainWindow):
                 self.animate_progress(0, 100, "Failed playing stream", "error")
                 print(
                     "Failed playing stream "
-                    f"[{private_url_log_reference(url)}]: {e}"
+                    f"[{'<local file>' if path.isabs(url) else private_url_log_reference(url)}]: {e}"
                 )
                 traceback.print_exc()
                 try:
@@ -6623,6 +6790,15 @@ class IPTVPlayerApp(QMainWindow):
                 playlist_entry["history"] = merged
             if history_entry and 0 <= current_idx < len(playlist):
                 playlist[current_idx]['history'] = history_entry
+            if any(
+                isinstance(item.get("history"), dict)
+                and item["history"].get("type") in ("Movies", "Series")
+                for item in playlist
+            ):
+                index = self._load_download_index()
+                prefer_local_playlist(index, playlist)
+                if 0 <= current_idx < len(playlist):
+                    url = playlist[current_idx]["url"]
             self._ensure_embedded_player_process()
             if is_windows and self._embedded_player_process is not None:
                 try:
@@ -6650,7 +6826,7 @@ class IPTVPlayerApp(QMainWindow):
             self.animate_progress(0, 100, "Failed playing stream", "error")
             print(
                 "Embedded play failed "
-                f"[{private_url_log_reference(url)}]: {e}"
+                f"[{'<local file>' if path.isabs(url) else private_url_log_reference(url)}]: {e}"
             )
 
     def _ensure_embedded_player_process(self):

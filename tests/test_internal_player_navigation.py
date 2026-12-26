@@ -1,4 +1,7 @@
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock
 
 from iptv_player.ui.player import EmbeddedPlayerWindow
 
@@ -91,6 +94,42 @@ class _FakeRateWindow:
 
 
 class InternalPlayerNavigationTests(unittest.TestCase):
+    def test_playlist_uses_stream_when_download_disappears(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "episode.mp4"
+            filename.write_bytes(b"video")
+            player = _FakePlayerWindow()
+            player._playlist = [{
+                "name": "Episode", "url": str(filename),
+                "stream_url": "https://example.test/episode",
+            }]
+            player._resume_for_playlist_entry = Mock(return_value=0)
+            player.play_url = Mock()
+
+            EmbeddedPlayerWindow._play_current(player)
+            self.assertEqual(player.play_url.call_args.args[0], str(filename))
+            filename.unlink()
+            EmbeddedPlayerWindow._play_current(player)
+            self.assertEqual(
+                player.play_url.call_args.args[0], "https://example.test/episode"
+            )
+
+    def test_completed_download_updates_matching_active_playlist_only(self):
+        player = _FakePlayerWindow()
+        player._playlist = [
+            {"url": "https://example.test/one",
+             "history": {"type": "Series", "stream_id": "1", "account_id": "a"}},
+            {"url": "https://example.test/two",
+             "history": {"type": "Series", "stream_id": "1", "account_id": "b"}},
+        ]
+        EmbeddedPlayerWindow.register_completed_download(player, {
+            "account_id": "a", "content_type": "Series",
+            "stream_id": "1", "destination": "episode.mp4",
+        })
+        self.assertEqual(player._playlist[0]["url"], "episode.mp4")
+        self.assertEqual(player._playlist[0]["stream_url"], "https://example.test/one")
+        self.assertEqual(player._playlist[1]["url"], "https://example.test/two")
+
     def test_advances_once_inside_configured_end_window(self):
         player = _FakePlayerWindow(seconds=20)
 

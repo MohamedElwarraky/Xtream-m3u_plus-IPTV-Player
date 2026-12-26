@@ -125,6 +125,7 @@ def save_startup_account(file_path, name):
 
     account_id, _section = _find_account(config, name)
     config["Startup credentials"]["startup_account_id"] = account_id or ""
+    config["Startup credentials"]["startup_choice_initialized"] = "true"
     config["Startup credentials"].pop("startup_credentials", None)
     write_config_file(file_path, config)
 
@@ -138,17 +139,28 @@ def save_account(
         raise ValueError(validation_error)
 
     config = _read_config(file_path)
+    has_existing_accounts = (
+        any(_account_sections(config))
+        or ("Credentials" in config and bool(config["Credentials"]))
+    )
+    startup_id = config.get(
+        "Startup credentials", "startup_account_id", fallback=""
+    ).strip()
+    legacy_startup_name = _legacy_startup_name(config)
+    first_account_default = (
+        not has_existing_accounts
+        and not startup_id
+        and _same_account_name(legacy_startup_name, "None")
+        and not config.has_option(
+            "Startup credentials", "startup_choice_initialized"
+        )
+    )
     account_id, section = _find_account(config, old_name or name)
     if account_id is None:
         account_id = uuid.uuid4().hex
         section_name = _account_section_name(account_id)
         config.add_section(section_name)
         section = config[section_name]
-
-    startup_id = config.get(
-        "Startup credentials", "startup_account_id", fallback=""
-    ).strip()
-    legacy_startup_name = _legacy_startup_name(config)
 
     if user_agent is not None:
         section["user_agent"] = str(user_agent).strip() or DEFAULT_USER_AGENT_HEADER
@@ -160,8 +172,10 @@ def save_account(
 
     if "Startup credentials" not in config:
         config["Startup credentials"] = {}
-    if startup_id == account_id or _same_account_name(legacy_startup_name, old_name):
+    if (first_account_default or startup_id == account_id
+            or _same_account_name(legacy_startup_name, old_name)):
         config["Startup credentials"]["startup_account_id"] = account_id
+    config["Startup credentials"]["startup_choice_initialized"] = "true"
     config["Startup credentials"].pop("startup_credentials", None)
     write_config_file(file_path, config)
 
@@ -179,6 +193,9 @@ def delete_account(file_path, name):
     ).strip()
     if startup_id == account_id:
         config["Startup credentials"]["startup_account_id"] = ""
+    if "Startup credentials" not in config:
+        config["Startup credentials"] = {}
+    config["Startup credentials"]["startup_choice_initialized"] = "true"
     write_config_file(file_path, config)
     return True
 

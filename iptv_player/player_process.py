@@ -129,6 +129,8 @@ def run_embedded_player_process():
             )
         elif command == "programme_info":
             player.receive_programme_information(payload)
+        elif command == "download_completed":
+            player.register_completed_download(payload)
         elif command == "quit":
             player.close()
             app.quit()

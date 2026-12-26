@@ -1,10 +1,13 @@
 """Switching accounts refreshes visible Info without waiting for a tab change."""
 import ast
+import configparser
 import logging
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+from iptv_player.config.accounts import load_startup_account, save_account
 from iptv_player.provider.cache import account_cache_key
 
 
@@ -21,6 +24,19 @@ def account_activation(method_name="set_active_account", **overrides):
 
 
 class AccountInfoSwitchTests(unittest.TestCase):
+    def test_first_account_is_activated_on_next_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = str(Path(directory) / "userdata.ini")
+            save_account(filename, "m3u_plus", "First", ["url", "l", "m", "s"])
+            window = SimpleNamespace(
+                user_data_file=filename, activate_saved_account=Mock(return_value=True),
+            )
+            account_activation(
+                "load_startup_credentials", configparser=configparser,
+                load_startup_account=load_startup_account,
+            )(window)
+            window.activate_saved_account.assert_called_once_with("First")
+
     def make_window(self, visible):
         window = SimpleNamespace(active_account_name="Old", _catalog_request_generation=1,
                                  _account_info_generation=1, account_info_refresh_in_progress=True,

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 
 from iptv_player.provider.cache import account_cache_file
+from iptv_player.storage.downloads import account_download_index_file
 from iptv_player.storage import (
     account_favorites_file,
     account_history_file,
@@ -19,18 +20,21 @@ class AccountCleanupTests(unittest.TestCase):
             favorites_base = data_directory / "provider_favorites.json"
             preferences_base = data_directory / "provider_preferences.json"
             history_base = data_directory / "provider_history.json"
+            downloads_base = data_directory / "provider_downloads.json"
             account_id = "account123"
             owned_files = (
                 account_cache_file(cache_base, account_id),
                 account_favorites_file(favorites_base, account_id),
                 provider_preferences_file(preferences_base, account_id),
                 account_history_file(history_base, account_id),
+                account_download_index_file(downloads_base, account_id),
             )
             for filename in owned_files:
                 Path(filename).write_text("{}", encoding="utf-8")
 
             failures = remove_account_data_files(
-                account_id, cache_base, favorites_base, preferences_base, history_base
+                account_id, cache_base, favorites_base, preferences_base, history_base,
+                downloads_base,
             )
 
             self.assertEqual(failures, [])
