@@ -5,18 +5,22 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
+import requests
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtWidgets import QApplication
 
-from iptv_player.downloads import DownloadCancelled, download_media
+from iptv_player.downloads import (
+    DownloadCancelled, download_media, filesystem_path, media_download_target,
+)
 from iptv_player.ui.downloads import DownloadsDialog, DownloadWorker
 
 
 class Response:
-    def __init__(self, chunks, content_type="video/mp4", length=None):
+    def __init__(self, chunks, content_type="video/mp4", length=None, status=200):
         self.chunks = chunks
+        self.status_code = status
         self.url = "https://provider.test/movie.mp4"
         self.headers = {"Content-Type": content_type}
         if length is not None:
@@ -29,7 +33,8 @@ class Response:
         pass
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise requests.HTTPError(response=self)
 
     def iter_content(self, chunk_size):
         yield from self.chunks
@@ -49,13 +54,29 @@ class MediaDownloadTests(unittest.TestCase):
             lambda written, total: self.progress.append((written, total)),
         )
 
+    def test_android_paths_use_episode_ids_and_safe_series_folders(self):
+        movie_dir, movie_name = media_download_target(
+            self.directory.name, "http://example.com:8080/movie/x/y/123.mkv",
+            "Example: Movie (2025)", "Movies", "123", {},
+        )
+        self.assertEqual(os.path.basename(movie_dir), "Movies")
+        self.assertEqual(movie_name, "Example Movie (2025) [movie-123-4ce6a24d].mkv")
+        series_dir, episode_name = media_download_target(
+            self.directory.name, "http://example.com:8080/series/x/y/456.mp4",
+            "Pilot", "Series", "456",
+            {"series_title": "CON", "season": "1", "episode_number": "2"},
+        )
+        self.assertEqual(os.path.basename(series_dir), "_CON")
+        self.assertEqual(os.path.basename(os.path.dirname(series_dir)), "Series")
+        self.assertEqual(episode_name, "S1 E2 - Pilot [series-456-4ce6a24d].mp4")
+
     @patch("iptv_player.downloads.requests.get")
     def test_saves_bytes_without_overwriting_and_passes_user_agent(self, get):
         get.return_value = Response([b"abc", b"def"], length=6)
         first = self.download()
         self.assertEqual(self.progress[0], (0, 6))
         second = self.download()
-        self.assertNotEqual(first, second)
+        self.assertEqual(first, second)
         for destination in (first, second):
             with open(destination, "rb") as media:
                 self.assertEqual(media.read(), b"abcdef")
@@ -63,7 +84,7 @@ class MediaDownloadTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["headers"]["User-Agent"], "My player")
 
     @patch("iptv_player.downloads.requests.get")
-    def test_cancelled_and_incomplete_downloads_remove_partial_file(self, get):
+    def test_cancel_removes_partial_and_incomplete_download_is_retained(self, get):
         def cancelled_chunks():
             yield b"abc"
             self.cancelled.set()
@@ -76,9 +97,127 @@ class MediaDownloadTests(unittest.TestCase):
 
         self.cancelled.clear()
         get.return_value = Response([b"abc"], length=6)
-        with self.assertRaisesRegex(ValueError, "incomplete"):
-            self.download()
+        with patch.object(self.cancelled, "wait", return_value=False):
+            with self.assertRaisesRegex(OSError, "incomplete"):
+                self.download()
+        self.assertEqual(os.listdir(self.directory.name), ["A_ movie.mp4.part"])
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_resumes_valid_range_and_preserves_partial_after_connection_error(self, get):
+        partial = os.path.join(self.directory.name, "A_ movie.mp4.part")
+        with open(partial, "wb") as file:
+            file.write(b"abc")
+        response = Response([b"def"], length=3, status=206)
+        response.headers["Content-Range"] = "bytes 3-5/6"
+        get.return_value = response
+        destination = self.download()
+        with open(destination, "rb") as file:
+            self.assertEqual(file.read(), b"abcdef")
+        self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=3-")
+        self.assertEqual(self.progress[0], (3, 6))
+        self.assertFalse(os.path.exists(partial))
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_interrupted_transfer_retries_with_a_range(self, get):
+        def interrupted():
+            yield b"abc"
+            raise requests.ConnectionError("connection lost")
+
+        resumed = Response([b"def"], length=3, status=206)
+        resumed.headers["Content-Range"] = "bytes 3-5/6"
+        get.side_effect = [Response(interrupted(), length=6), resumed]
+        with patch.object(self.cancelled, "wait", return_value=False) as wait:
+            destination = self.download()
+        with open(destination, "rb") as file:
+            self.assertEqual(file.read(), b"abcdef")
+        wait.assert_called_once_with(5)
+        self.assertEqual(get.call_args_list[1].kwargs["headers"]["Range"], "bytes=3-")
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_cancel_during_retry_deletes_partial(self, get):
+        def interrupted():
+            yield b"abc"
+            raise requests.ConnectionError("connection lost")
+
+        get.return_value = Response(interrupted(), length=6)
+        with patch.object(self.cancelled, "wait", return_value=True):
+            with self.assertRaises(DownloadCancelled):
+                self.download()
         self.assertEqual(os.listdir(self.directory.name), [])
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_http_refusal_is_not_retried(self, get):
+        get.return_value = Response([], status=403)
+        with self.assertRaises(requests.HTTPError):
+            self.download()
+        get.assert_called_once()
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
+    @patch("iptv_player.downloads.requests.get")
+    def test_windows_long_download_paths(self, get):
+        directories = []
+        folder = self.directory.name
+        try:
+            for number in range(4):
+                folder = os.path.join(folder, f"{number}-" + "x" * 70)
+                os.mkdir(filesystem_path(folder))
+                directories.append(folder)
+            get.return_value = Response([b"video"], length=5)
+            destination = download_media(
+                "https://provider.test/movie.mp4", "Movie", folder, "agent",
+                self.cancelled, lambda *_args: None,
+            )
+            with open(destination, "rb") as file:
+                self.assertEqual(file.read(), b"video")
+            os.remove(destination)
+        finally:
+            for directory in reversed(directories):
+                os.rmdir(filesystem_path(directory))
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_ignored_range_restarts_without_appending(self, get):
+        partial = os.path.join(self.directory.name, "A_ movie.mp4.part")
+        with open(partial, "wb") as file:
+            file.write(b"old")
+        get.return_value = Response([b"fresh"], length=5)
+        destination = self.download()
+        with open(destination, "rb") as file:
+            self.assertEqual(file.read(), b"fresh")
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_rejects_mismatched_content_range_without_corrupting_partial(self, get):
+        partial = os.path.join(self.directory.name, "A_ movie.mp4.part")
+        with open(partial, "wb") as file:
+            file.write(b"abc")
+        response = Response([b"def"], length=3, status=206)
+        response.headers["Content-Range"] = "bytes 2-4/6"
+        get.return_value = response
+        with self.assertRaisesRegex(ValueError, "range"):
+            self.download()
+        with open(partial, "rb") as file:
+            self.assertEqual(file.read(), b"abc")
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_416_finalizes_complete_partial_and_restarts_mismatched_partial(self, get):
+        partial = os.path.join(self.directory.name, "A_ movie.mp4.part")
+        with open(partial, "wb") as file:
+            file.write(b"abc")
+        complete = Response([], status=416)
+        complete.headers["Content-Range"] = "bytes */3"
+        get.return_value = complete
+        destination = self.download()
+        with open(destination, "rb") as file:
+            self.assertEqual(file.read(), b"abc")
+        os.remove(destination)
+        with open(partial, "wb") as file:
+            file.write(b"abc")
+        mismatch = Response([], status=416)
+        mismatch.headers["Content-Range"] = "bytes */5"
+        get.side_effect = [mismatch, Response([b"fresh"], length=5)]
+        with patch.object(self.cancelled, "wait", return_value=False):
+            destination = self.download()
+        with open(destination, "rb") as file:
+            self.assertEqual(file.read(), b"fresh")
 
     @patch("iptv_player.downloads.requests.get")
     def test_rejects_playlist_responses(self, get):
@@ -208,6 +347,20 @@ class DownloadQueueTests(unittest.TestCase):
                 release.set()
                 dialog.pool.waitForDone(6000)
 
+    def test_duplicate_queue_entries_are_skipped_and_failures_can_retry(self):
+        dialog = DownloadsDialog()
+        self.addCleanup(dialog.close)
+        records = [("Movie", "https://one", "Movies", "1")]
+        with patch.object(dialog, "_start_next"):
+            self.assertEqual(dialog.add_downloads(records, ".", "agent", "account"), 1)
+            self.assertEqual(dialog.add_downloads(records, ".", "agent", "account"), 0)
+            dialog.jobs[0]["state"] = "Failed"
+            dialog.jobs[0]["cancelled"].set()
+            dialog.list.item(0).setSelected(True)
+            dialog.retry_selected()
+            self.assertEqual(dialog.jobs[0]["state"], "Queued")
+            self.assertFalse(dialog.jobs[0]["cancelled"].is_set())
+
 
 class DownloadQueueStateTests(unittest.TestCase):
     def test_sequential_queue_skips_cancelled_items(self):
@@ -217,6 +370,7 @@ class DownloadQueueStateTests(unittest.TestCase):
             _start_next = DownloadsDialog._start_next
             _finished = DownloadsDialog._finished
             _render_metrics = DownloadsDialog._render_metrics
+            _resume_offset = DownloadsDialog._resume_offset
             cancel_selected = DownloadsDialog.cancel_selected
 
             def __init__(self):
@@ -284,10 +438,29 @@ class DownloadQueueStateTests(unittest.TestCase):
             self.assertIn("Elapsed: 0:02", text)
             h._sample_speed()
             text = h.metrics.setText.call_args.args[0]
-            self.assertIn("Speed: 0 B/s", text)
-            self.assertIn("Remaining: Unknown", text)
+            self.assertIn("Speed: 341.3 KiB/s", text)
+            self.assertIn("Remaining: 0:09", text)
             h._progress(3 * 1024 ** 3, 0)
             self.assertIn("3.0 GiB / Unknown", h.metrics.setText.call_args.args[0])
+
+    def test_resumed_bytes_are_not_counted_as_transfer_speed(self):
+        class MetricsHarness:
+            _resume_offset = DownloadsDialog._resume_offset
+            _sample_speed = DownloadsDialog._sample_speed
+            _render_metrics = DownloadsDialog._render_metrics
+
+            def __init__(self):
+                self.current = {"written": 10 * 1024 * 1024, "total": 0}
+                self.metrics = Mock()
+                self._started_at = self._last_sample_at = 10.0
+                self._speed = None
+
+        h = MetricsHarness()
+        h._resume_offset(h.current["written"])
+        h.current["written"] += 1024
+        with patch("iptv_player.ui.downloads.time.monotonic", return_value=11.0):
+            h._sample_speed()
+        self.assertIn("Speed: 1.0 KiB/s", h.metrics.setText.call_args.args[0])
 
 
 if __name__ == "__main__":

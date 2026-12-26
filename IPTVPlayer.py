@@ -109,7 +109,7 @@ from iptv_player.ui.theme import (
     apply_windows_title_bar_theme,
     grayscale_icon,
 )
-from iptv_player.ui.downloads import DownloadsDialog
+from iptv_player.ui.downloads import DownloadScanWorker, DownloadsDialog
 from iptv_player.storage.downloads import (
     account_download_index_file, load_download_index, local_or_stream,
     prefer_local_playlist, remember_download,
@@ -567,6 +567,9 @@ class IPTVPlayerApp(QMainWindow):
         status_layout.addWidget(self.progress_bar, 1)
         self.downloads_dialog = DownloadsDialog(self)
         self.downloads_dialog.download_completed.connect(self._remember_download)
+        self._scanned_downloads = None
+        self._download_scan_worker = None
+        self._download_scan_pending = False
         self.downloads_button = QPushButton("Downloads")
         self.downloads_button.setToolTip("Show the download queue")
         self.downloads_button.clicked.connect(self._show_downloads)
@@ -582,6 +585,7 @@ class IPTVPlayerApp(QMainWindow):
         # its event loop. A fast cache load must not populate widgets while the main
         # window is still being constructed.
         QTimer.singleShot(0, self.load_startup_credentials)
+        QTimer.singleShot(0, self._start_download_scan)
 
     def _prewarm_embedded_player(self):
         """Initialize the selected internal VLC engine before the first playback."""
@@ -3134,7 +3138,8 @@ class IPTVPlayerApp(QMainWindow):
                 request = {
                     "scope": "episode",
                     "title": data.get("title", item.text()),
-                    "data": data,
+                    "data": dict(data, _download_series_title=series_title,
+                                 _download_season=self.current_series_season),
                 }
             else:
                 request = None
@@ -3255,7 +3260,16 @@ class IPTVPlayerApp(QMainWindow):
                     f'No media URL is available for {request["title"]}.',
                 )
                 return
-            records.append((request["title"], url, content_type, str(stream_id)))
+            metadata = {
+                "series_title": data.get("_download_series_title", ""),
+                "season": next((data[key] for key in ("_download_season", "season")
+                                if data.get(key) not in (None, "")), ""),
+                "episode_number": next((data[key] for key in
+                                        ("episode_num", "episode_number", "episode")
+                                        if data.get(key) not in (None, "")), ""),
+                "title": data.get("title") or data.get("name") or request["title"],
+            }
+            records.append((request["title"], url, content_type, str(stream_id), metadata))
         directory = self.download_directory
         if not directory:
             if not self._choose_download_directory():
@@ -3295,6 +3309,8 @@ class IPTVPlayerApp(QMainWindow):
             return False
         self.download_directory = directory
         self.download_directory_edit.setText(directory)
+        self._scanned_downloads = None
+        self._start_download_scan()
         return True
 
     def _open_download_directory(self):
@@ -3330,6 +3346,7 @@ class IPTVPlayerApp(QMainWindow):
                 f"registered for local playback.\n\n{error}",
             )
             return
+        self._start_download_scan()
         if self._embedded_player_command_queue is not None:
             self._embedded_player_command_queue.put({
                 "command": "download_completed",
@@ -3338,6 +3355,31 @@ class IPTVPlayerApp(QMainWindow):
                 "stream_id": stream_id,
                 "destination": destination,
             })
+
+    def _start_download_scan(self):
+        if self._download_scan_worker is not None:
+            self._download_scan_pending = True
+            return
+        if not self.download_directory:
+            self._scanned_downloads = None
+            return
+        self._download_scan_pending = False
+        worker = DownloadScanWorker(self.download_directory)
+        self._download_scan_worker = worker
+        worker.signals.finished.connect(self._download_scan_finished)
+        self.threadpool.start(worker)
+
+    def _download_scan_finished(self, directory, result, error):
+        self._download_scan_worker = None
+        if directory == self.download_directory:
+            if error:
+                self._scanned_downloads = None
+                logging.warning("Could not scan download folder.")
+                QMessageBox.warning(self, "Download folder unavailable", error)
+            else:
+                self._scanned_downloads = result
+        if self._download_scan_pending:
+            self._start_download_scan()
 
     def _load_download_index(self):
         if not self.active_account_id:
@@ -3490,7 +3532,8 @@ class IPTVPlayerApp(QMainWindow):
                     self._append_prepared_download(
                         batch,
                         "episode",
-                        episode,
+                        dict(episode, _download_series_title=data.get("series_title", ""),
+                             _download_season=season),
                         episode_download_title(
                             data.get("series_title"), season, episode
                         ),
@@ -3634,7 +3677,8 @@ class IPTVPlayerApp(QMainWindow):
             self._append_prepared_download(
                 batch,
                 "episode",
-                episode,
+                dict(episode, _download_series_title=job["title"],
+                     _download_season=episode.get("_export_season")),
                 episode_download_title(
                     job["title"], episode.get("_export_season"), episode
                 ),
@@ -6940,7 +6984,10 @@ class IPTVPlayerApp(QMainWindow):
         # selected media has a resumable position.
         self._process_embedded_player_events()
         if not url and history_entry and history_entry.get("type") in ("Movies", "Series"):
-            url = local_or_stream(self._load_download_index(), history_entry, url)
+            url = local_or_stream(
+                self._load_download_index(), history_entry, url,
+                getattr(self, "_scanned_downloads", None),
+            )
         if not url:
             self.animate_progress(0, 100, "Stream URL not found", "error")
 
@@ -6974,7 +7021,10 @@ class IPTVPlayerApp(QMainWindow):
                 self.animate_progress(0, 100, "Loading player for streaming")
                 history_entry = self._record_history_access(history_entry)
                 if history_entry and history_entry.get("type") in ("Movies", "Series"):
-                    url = local_or_stream(self._load_download_index(), history_entry, url)
+                    url = local_or_stream(
+                        self._load_download_index(), history_entry, url,
+                        getattr(self, "_scanned_downloads", None),
+                    )
                 launch_external_player(
                     self.external_player_command,
                     url,
@@ -7202,7 +7252,7 @@ class IPTVPlayerApp(QMainWindow):
                 for item in playlist
             ):
                 index = self._load_download_index()
-                prefer_local_playlist(index, playlist)
+                prefer_local_playlist(index, playlist, getattr(self, "_scanned_downloads", None))
                 if 0 <= current_idx < len(playlist):
                     url = playlist[current_idx]["url"]
             self._ensure_embedded_player_process()

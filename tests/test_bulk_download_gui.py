@@ -106,7 +106,9 @@ class BulkDownloadGuiTests(unittest.TestCase):
             self.assertEqual(set(index), {"Series:11", "Series:12"})
             chooser.assert_not_called()
             for filename in index.values():
-                self.assertEqual(os.path.dirname(filename), directory)
+                self.assertEqual(os.path.dirname(filename),
+                                 os.path.join(directory, "Series", "Show"))
+                self.assertIn("[series-", os.path.basename(filename))
                 with open(filename, "rb") as media:
                     self.assertEqual(media.read(), b"synthetic video")
             window.close()

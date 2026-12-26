@@ -1,6 +1,25 @@
 """Helpers for exporting direct VOD download links."""
 
 import re
+from urllib.parse import urlsplit
+
+
+def java_hash(text):
+    value = 0
+    data = text.encode("utf-16-be")
+    for i in range(0, len(data), 2):
+        value = (value * 31 + int.from_bytes(data[i:i + 2], "big")) & 0xFFFFFFFF
+    return format(value, "x")
+
+
+def clean(name):
+    name = "".join(" " if c in '\\/:*?"<>|[]' or ord(c) < 32 or 127 <= ord(c) < 160 else c for c in name)
+    return re.sub(r"\s+", " ", name)[:80].strip(" .") or "Untitled"
+
+
+def download_name(title, kind, stream_id, server_url, extension):
+    server = urlsplit(server_url).netloc.lower()
+    return f"{clean(title)} [{kind}-{stream_id}-{java_hash(server)}].{extension}"
 
 
 def flatten_series_episodes(episodes_by_season):

@@ -4,113 +4,260 @@ Copy everything below the line into your AI coding assistant, with `C:\others\IP
 
 ---
 
-You are working on the PC IPTV player in `C:\others\IPTV\IPTV_PC` (Python, PyQt5, VLC). Make its interface look and
-behave like the Android version in `C:\others\IPTV\StreamNator_Android`, so both feel like the same app.
+You are working on the PC IPTV player in `C:\others\IPTV\IPTV_PC` (Python, PyQt5, VLC). Make its screens and downloads
+work like the Android app in `C:\others\IPTV\StreamNator_Android`. Implement the changes; do not only describe them.
 
-## Read first
+## 1. Read first
 
-1. Android feature list and PC gaps: `C:\others\IPTV\StreamNator_Android\docs\FEATURES.md`
-2. Android layouts: `app\src\main\res\layout` (`activity_main`, `item_row`, `item_card`, `dialog_movie`,
-   `view_series_header`, `item_entry`, `activity_player`, `activity_downloads`, `activity_history`)
-3. Android behavior: `app\src\main\java\com\streamnator\app`, folders `ui\main`, `ui\player`, `download`, `history`
-4. PC code: `IPTVPlayer.py`, and in `iptv_player`: `ui\browse_catalog.py`, `ui\poster_catalog.py`, `ui\info_panels.py`,
-   `ui\downloads.py`, `ui\history.py`, `ui\player.py`, `ui\theme.py`, `downloads.py`, `storage\`
+- Feature comparison: `C:\others\IPTV\StreamNator_Android\docs\FEATURES.md`. Verify each gap in the PC code first.
+- Android layouts: `app\src\main\res\layout`. Android code: `app\src\main\java\com\streamnator\app`
+  (`ui\main`, `ui\player`, `download`, `history`). Use the Android project as the reference for this task. Edit it only
+  when a task applies to both apps.
+- PC code to extend, not duplicate:
 
-The Android project is a read-only reference. Check every gap in the feature list against the PC code before changing
-anything, because the list may be out of date. Extend existing PC code instead of writing a second version of it.
+| Area | PC file |
+|---|---|
+| Main window, download folder, resume question | `IPTVPlayer.py` |
+| Home rows, grid, tabs, search, sort | `iptv_player\ui\browse_catalog.py` |
+| Artwork loading | `iptv_player\ui\poster_catalog.py` |
+| Movie and series details | `iptv_player\ui\info_panels.py` |
+| Download transfer | `iptv_player\downloads.py` |
+| Download window and queue | `iptv_player\ui\downloads.py` |
+| Index of downloaded files, local-first playback | `iptv_player\storage\downloads.py` |
+| Saved download folder | `iptv_player\config\preferences.py` |
+| History | `iptv_player\storage\history.py`, `iptv_player\ui\history.py` |
+| Player, colors | `iptv_player\ui\player.py`, `iptv_player\ui\theme.py` |
 
-## Rules
+## 2. Rules
 
-- Keep PyQt5. Do not rewrite the app in another framework.
-- Do not break accounts, provider requests, stream URL formats, EPG, caching, VLC playback or saved user data.
-- Keep PC-only features (custom categories, export, TMDB, external players). Put them in the menu or right-click menus.
-- Never write usernames, passwords or full stream URLs to logs, error messages or test files.
-- Never block the interface: network, disk and image work must run in the background.
-- The catalog has about 12,000 channels, 41,000 movies and 15,000 series. Draw only what is visible, and do not create
-  one widget per item.
+- Keep PyQt5 and VLC. Do not break accounts, stream URLs, EPG, caching, favorites, history or saved settings.
+- Keep PC-only tools (custom categories, export, TMDB, external players) in menus.
+- Never show or log usernames, passwords or full stream URLs. They contain the account password.
+- Run network, disk and image work in background threads.
+- There are about 12,000 channels, 41,000 movies and 15,000 series. Paint only visible cards; never one widget per item.
 
-## Visual design
+## 3. Shared style
 
-- Colors: background `#141414`, cards and windows `#181818`, controls `#2A2A2A`, focused controls `#404040`,
-  accent `#E50914`, text `#FFFFFF`, secondary text `#B3B3B3`.
-- Use this dark design by default on every page and dialog, not only Browse. Keep the Light and System options.
-- Corners: 6 px for cards and lists, 20 px for buttons and search. Focus: a 2 px white outline.
-- Sizes: live cards 208 x 117 (16:9), movie and series cards 136 x 204 (2:3), 10 px between cards, 48 px side margins,
-  reduced to 16 px in narrow windows.
-- Text: category titles 17 px bold, card names 13 px, secondary text 11 to 12 px, window titles 21 to 24 px bold.
-- Hovered or selected cards grow to 1.05 in about 120 ms. Do not animate layout or use blur.
-- Never crop posters. Show initials until the image loads or if it fails.
-- Support high-DPI screens, window resizing and Arabic text.
+- Background `#141414`, cards and windows `#181818`, controls `#2A2A2A`, focused controls `#404040`, accent `#E50914`,
+  text `#FFFFFF`, secondary text `#B3B3B3`. Use it on every page and dialog. Keep the Light and System options.
+- Corners: 6 px cards, 20 px buttons and search. Keyboard focus: 2 px white outline.
+- Live cards 208 x 117. Movie and series cards 136 x 204. Gap 10 px. Side margins 48 px, or 16 px in narrow windows.
+- Category titles 17 px bold, card names 13 px, secondary text 11 to 12 px.
+- Hovered or selected cards grow to 1.05 in 120 ms. Never crop posters. Show initials while an image is missing.
+- Support Arabic text, high-DPI screens and window resizing.
 
-## Screens
+## 4. Screens
 
-**Top bar**, always visible: app name in red, search, menu. Below it: All, Live TV, Movies, Series and Favorites tabs, then
-the category filter and Sort button. Menu: Accounts, Watch History, Downloads, Refresh, TV Guide, Settings, PC tools.
+### Home
 
-**Home:** Continue Watching, Recently Watched, Favorites, then one row per category. Show full category titles, wrapping
-long ones, with the type beside them. Rows scroll smoothly with the mouse, touchpad, arrows and keyboard. Clicking a title
-opens its grid.
+```text
++----------------------------------------------------------------------------+
+| STREAMNATOR   [ Search channels, movies, series                    ]  [ : ] |
+| (All) Live TV  Movies  Series  Favorites       [All categories v]  [ Sort ] |
+|                                                                            |
+| Continue Watching   Movies >                                               |
+| [poster] [poster] [poster] [poster]        red bar = progress              |
+|                                                                            |
+| Full category name, never cut off   Series >                               |
+| [poster] [poster] [poster] [poster]        check mark = downloaded         |
+|                                                                            |
+| News   Live TV >                                                           |
+| [ logo 16:9 ] [ logo 16:9 ] [ logo 16:9 ]                                  |
+|  Channel name                                                              |
+|  Current programme                                                         |
++----------------------------------------------------------------------------+
+```
 
-**Cards:** name; current programme for live channels, loaded only for visible cards; a red progress bar if partly watched;
-a check mark if downloaded. Right-click offers Play, Favorites, and Download, Manage or Delete download.
+- Row order: Continue Watching, Recently Watched, Favorites, then provider categories.
+- Clicking a category title opens it as a grid. Back returns to the rows.
+- Rows scroll smoothly sideways with Shift+wheel, touchpad, arrow buttons and keyboard.
+- Sort: default, A-Z, Z-A, newest, oldest, highest rated, lowest rated. Remember it. Do not re-sort watch rows.
+- Menu: Accounts, Watch History, Downloads, Refresh, TV Guide, Settings, PC tools.
+- Click a channel: play. Click a movie or series: open its window. Right-click: Play, Favorites, Download.
+- Keep the three-column view available from the menu.
 
-**Sort:** default, A-Z, Z-A, newest, oldest, highest rated and lowest rated. Remember the choice. Do not re-sort Continue
-Watching or Recently Watched.
+### Movie window
 
-**Click actions:** a channel plays immediately. A movie or series opens its details window over Browse, not the
-three-column view. Keep the three-column view available from the menu.
+```text
++--------------------------------------------------------------+
+| +-----------+  Movie title                              [ X ] |
+| |           |  * 7.5  -  2025-03-01  -  01:40:19              |
+| |   whole   |  Category: ...                                  |
+| |   poster  |  Genre: ...                                     |
+| |           |  Stopped at 23:10 of 1:40:19 (23%)              |
+| +-----------+                                                 |
+| [ > Play ]   [ + My List ]   [ Download ]                     |
+| Description: ...                                             |
+| Actors: ...                                                  |
+| Director: ...                                                |
++--------------------------------------------------------------+
+```
 
-**Movie window:** large poster on the left. Title, rating, date, duration, category, genre and stopped position on the right.
-Then Play, My List and Download buttons, followed by description, actors and director. Say when the provider does not
-supply actors or a description.
+Write "Not provided by the server" when actors or the description are empty.
 
-**Series window:** large complete image, title, rating, year, genre and description. Then a season dropdown, My List and
-Download (this season or all seasons). Each episode shows a thumbnail, title, season and episode number, duration,
-"Stopped at" or "Watched", and its download state.
+### Series window
 
-**Player:** full-screen video with controls that hide after 4 seconds: back, title, seek bar, times, favorite, previous,
-back 10 seconds, play or pause, forward 10 seconds, next, and list. The list slides in from the right with the current item
-highlighted. Keep the PC audio, subtitle, speed and volume controls.
+```text
++--------------------------------------------------------------+
+|                 whole poster, large                     [ X ] |
+| Series title                                                 |
+| * 8.1  -  2024  -  Drama                                     |
+| Description...                                               |
+| [ Season 1 (10) v ]   [ + My List ]   [ Download ]           |
+| [thumb]  Episode title                                 [ v ] |
+|          S1 E1 - 00:45:00                                    |
+|          Stopped at 23:10 of 45:00 (51%)                     |
++--------------------------------------------------------------+
+```
 
-**Resume:** if a movie or episode was partly watched, show where it stopped and offer Continue or Start from beginning.
-Do not ask when the next episode starts automatically. Keep any resume choice the user already saved.
+Download offers the selected season or all seasons, and shows the number of files before starting.
 
-**Watch History:** newest first, with artwork, title, episode, date and time, and text such as
-"Stopped at 23:10 of 45:00 (51%)". Allow play, remove one and clear all.
+### Player
 
-**Downloads:** show the folder, Change folder and Sort. List the queue first, then the downloaded files.
-- Active item: downloaded and total size, percentage, speed, time left and elapsed time. Update every second. Show
-  "unknown" if the server does not send the size.
-- Queue: cancel, and retry for failed items. Restore the queue after a restart.
-- Keep `.part` files after a connection failure or app exit, and resume them with HTTP Range requests. If the server
-  ignores the range, restart that file safely. Delete the partial file when the user cancels.
-- Save to `Movies` and `Series\<series name>`, using the file name format in `FEATURES.md`.
-- Scan the chosen folder in the background and mark files that are already there, including files from Android.
-- Keep files in the existing PC download index working.
-- Downloaded files: play, delete with confirmation, and sort by folder, name, date or size.
+- Controls hide after 4 seconds: back, title, seek bar, times, favorite, previous, -10 s, play/pause, +10 s, next, list.
+- The channel or episode list slides in from the right, with the current item highlighted.
+- Keep the PC audio, subtitle, speed and volume controls.
+- If a video was partly watched, show where it stopped and ask **Continue** or **Start from beginning**. Do not ask when
+  the next episode starts automatically. Respect a resume choice already saved in Settings.
 
-**Local first:** play the downloaded file if it exists. If it is missing or damaged, play the stream instead.
+### Watch History
 
-## Order of work
+Newest first: artwork, title, episode, date and time, and "Stopped at 23:10 of 45:00 (51%)" or "Watched".
+Allow play, remove one, and clear all.
 
-1. Compare both versions and list the real gaps.
-2. Shared colors and styles, then top bar, rows and cards.
-3. Movie and series windows.
-4. Home history rows, progress bars, resume and Watch History.
-5. Downloads: resume, retry, saved queue, folder scan and file list.
-6. Player controls and slide-out list.
+### Downloads
 
-After each step, run the existing tests, add tests for new logic, and start the app to check the result. Do not remove or
-weaken a test to make it pass.
+```text
++----------------------------------------------------------------------------+
+| <-  Downloads                                    [ Sort ] [ Change folder ] |
+|     D:\StreamNator                                                         |
+| S1 E2 - Pilot                                                       [ 42% ] |
+|     Series/Example                                                         |
+|     368 MB of 878 MB (42%)                                                 |
+|     4.2 MB/s - 02:01 left - 01:27 elapsed                                  |
+| S1 E3 - Second                                                      [ ... ] |
+|     Series/Example - Waiting                                               |
+| Example Movie (2025)                                                 [ X ] |
+|     Movies - 1.4 GB                                                        |
++----------------------------------------------------------------------------+
+```
 
-## Finished when
+- Show the queue first, then every video found in the folder.
+- Update once per second. Say "unknown" for total size and time left if the server sends no size.
+- Queue items: cancel, and retry with the failure reason. Files: play, and delete after confirmation.
+- Sort files by folder, name, newest, oldest or largest. Episode 2 must come before episode 10.
 
-- Both versions have the same screens, wording, colors and click behavior, apart from PC-only tools.
-- Browsing the full catalog stays smooth while images load and a download runs.
-- Mouse, keyboard and window resizing all work.
-- A file downloaded on Android is recognised on PC when copied into the PC download folder.
-- Existing accounts, favorites, history and downloads still work after the update.
+## 5. Download paths
+
+The user chooses the root folder, which is remembered. On first use, suggest
+`%USERPROFILE%\Downloads\StreamNator`. Keep a folder that is already saved. If it is unavailable, ask for another;
+never switch silently.
+
+```text
+<chosen folder>\
+    Movies\
+        Example Movie (2025) [movie-123-4ce6a24d].mkv
+    Series\
+        Example\
+            S1 E1 - First [series-455-4ce6a24d].mp4
+            S1 E2 - Pilot [series-456-4ce6a24d].mp4
+            S1 E3 - Second [series-457-4ce6a24d].mp4.part      <- unfinished
+```
+
+- Movies always go in `Movies`. All seasons of a series go in one `Series\<series name>` folder.
+- Episode title for the file name: `S<season> E<episode> - <episode title>`.
+- Clean the series name with `clean()` below before using it as a folder.
+- The tag in brackets identifies the file. Keep it exactly, or Android and PC will not recognise each other's files.
+- On Windows, prefix reserved names such as `CON` with `_`, and handle paths over 260 characters.
+
+This naming code was checked against a real file downloaded by the Android app. Use it unchanged:
+
+```python
+import re
+from urllib.parse import urlsplit
+
+
+def java_hash(text):
+    value = 0
+    data = text.encode("utf-16-be")
+    for i in range(0, len(data), 2):
+        value = (value * 31 + int.from_bytes(data[i:i + 2], "big")) & 0xFFFFFFFF
+    return format(value, "x")
+
+
+def clean(name):
+    name = "".join(" " if c in '\\/:*?"<>|[]' or ord(c) < 32 or 127 <= ord(c) < 160 else c for c in name)
+    return re.sub(r"\s+", " ", name)[:80].strip(" .") or "Untitled"
+
+
+def download_name(title, kind, stream_id, server_url, extension):
+    server = urlsplit(server_url).netloc.lower()
+    return f"{clean(title)} [{kind}-{stream_id}-{java_hash(server)}].{extension}"
+```
+
+Add these as tests:
+
+| Input | Expected |
+|---|---|
+| `Example: Movie (2025)`, `movie`, `123`, `http://example.com:8080`, `mkv` | `Example Movie (2025) [movie-123-4ce6a24d].mkv` |
+| `S1 E2 - Pilot`, `series`, `456`, `http://example.com:8080`, `mp4` | `S1 E2 - Pilot [series-456-4ce6a24d].mp4` |
+
+- `kind` is `movie` or `series`. `stream_id` is the movie ID or the **episode** ID, not the series ID.
+- Take the server from the account's stream URL, including its port.
+
+## 6. How to download
+
+Source URLs, using the account's saved URL formats and User-Agent:
+
+```text
+Movie:    {server}/movie/{username}/{password}/{stream_id}.{container_extension}
+Episode:  {server}/series/{username}/{password}/{episode_id}.{container_extension}
+```
+
+1. Download one file at a time, because providers limit connections. Skip files already downloaded or queued.
+2. Write to `<final name>.part`.
+3. If a `.part` file exists, send `Range: bytes=<its size>-` and `Accept-Encoding: identity`.
+   - `206`: check that `Content-Range` starts at that size, then append.
+   - `200`: the server ignored the range, so overwrite the file from the start.
+   - `416`: if the total in `Content-Range` equals the file size, it is complete. Otherwise delete it and start again.
+4. Reject text, HTML, JSON and `.m3u8` responses. Live TV cannot be downloaded.
+5. When the size matches, rename `.part` to the final name. Never overwrite a finished file.
+6. On a connection error, keep `.part` and retry up to 4 times, waiting 5, 10 and 15 seconds. Reset the count if data
+   arrived. Do not retry when the server refuses the request or the disk is full; show the reason.
+7. On cancel, delete `.part`. On app exit, stop safely and keep it.
+8. Save the queue and restore it at startup. Store the account and media IDs, not the URL, and rebuild the URL when needed.
+9. Measure speed from bytes received each second and smooth it. Do not count resumed bytes as speed.
+
+## 7. Finding downloaded files
+
+- Scan the chosen folder in the background at startup, after a folder change and after each download, 4 levels deep.
+- Read the ID from the file name with `\[((?:movie|series)-\d+-[0-9a-f]+)\]`. Ignore `.part` files.
+- A movie file without a tag matches if its cleaned file name equals the movie title. Do not guess episodes this way.
+- Also keep using the existing per-account download index, so older PC downloads still work.
+- When playing, use the local file first. If it is missing or damaged, play the stream from the same position.
+- The stream and its local file share one watch position.
+
+## 8. Order of work
+
+1. Compare the versions and list the real gaps.
+2. Download paths, transfer, resume, queue and folder scan, with tests.
+3. Downloads window.
+4. Shared style, top bar, rows and cards.
+5. Movie and series windows.
+6. Continue Watching, progress bars, resume question and Watch History.
+7. Player controls and slide-out list.
+
+After each step, run the existing tests and start the app to check it. Do not weaken tests. If a test expects old behavior
+that this prompt changes, such as deleting partial files, update it and say so.
+
+## 9. Finished when
+
+- The screens match the layouts above with mouse, keyboard and different window sizes.
+- The full catalog scrolls smoothly while a download runs.
+- An Android download copied into the same subfolder on PC shows a check mark and plays offline.
+- An interrupted download continues after restarting the app.
+- Existing accounts, favorites, history and downloads still work.
 - `README.md` describes the new behavior.
 
-At the end, list what changed, which tests ran, what you checked on screen, and anything still different from Android.
+At the end, list what changed, which tests ran, what you checked on screen, and what still differs from Android.
 

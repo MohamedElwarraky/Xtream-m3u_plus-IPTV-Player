@@ -7,11 +7,46 @@ from unittest.mock import Mock, patch
 from IPTVPlayer import IPTVPlayerApp
 from iptv_player.storage.downloads import (
     account_download_index_file, load_download_index, local_or_stream,
-    prefer_local_playlist, remember_download,
+    prefer_local_playlist, remember_download, scan_download_folder,
 )
 
 
 class DownloadLibraryTests(unittest.TestCase):
+    def test_scans_tagged_files_for_matching_provider_and_ignores_partials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            movies = root / "Movies"
+            movies.mkdir()
+            movie = movies / "Movie [movie-123-4ce6a24d].mkv"
+            movie.write_bytes(b"video")
+            (movies / "Other [movie-124-4ce6a24d].mp4.part").write_bytes(b"partial")
+            other = movies / "Plain Movie.mp4"
+            other.write_bytes(b"video")
+            scan = scan_download_folder(directory)
+            entry = {"type": "Movies", "stream_id": "123", "title": "Movie"}
+            self.assertEqual(local_or_stream({}, entry, "http://example.com:8080/a", scan), str(movie))
+            self.assertEqual(local_or_stream({}, entry, "http://other.example/a", scan),
+                             "http://other.example/a")
+            entry = {"type": "Movies", "stream_id": "124", "title": "Plain Movie"}
+            self.assertEqual(local_or_stream({}, entry, "http://example.com:8080/a", scan), str(other))
+            entry["type"] = "Series"
+            self.assertEqual(local_or_stream({}, entry, "http://example.com:8080/a", scan),
+                             "http://example.com:8080/a")
+
+    def test_scan_skips_ambiguous_names_and_files_beyond_four_levels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for subfolder in ("one", "two"):
+                folder = root / "Movies" / subfolder
+                folder.mkdir(parents=True)
+                (folder / "Same [movie-1-4ce6a24d].mp4").write_bytes(b"video")
+            deep = root / "Series" / "show" / "one" / "two" / "three"
+            deep.mkdir(parents=True)
+            (deep / "Episode [series-2-4ce6a24d].mp4").write_bytes(b"video")
+            scan = scan_download_folder(directory)
+            self.assertIsNone(scan["tagged"]["movie-1-4ce6a24d"])
+            self.assertNotIn("series-2-4ce6a24d", scan["tagged"])
+
     def test_completed_downloads_are_scoped_by_account_and_type(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -67,6 +102,7 @@ class DownloadLibraryTests(unittest.TestCase):
                 self.external_player_command = "player"
                 self.current_user_agent = "agent"
                 self._embedded_player_command_queue = None
+                self._start_download_scan = Mock()
                 self._process_embedded_player_events = Mock()
                 self._history_with_saved_progress = lambda entry: entry
                 self._record_history_access = lambda entry: entry

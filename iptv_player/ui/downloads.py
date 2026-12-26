@@ -1,6 +1,8 @@
 """Non-blocking, sequential media download queue."""
 
+import errno
 import math
+import os
 import threading
 import time
 
@@ -11,7 +13,10 @@ from PyQt5.QtWidgets import (
     QListWidgetItem, QPushButton, QProgressBar, QVBoxLayout,
 )
 
-from iptv_player.downloads import DownloadCancelled, download_media
+from iptv_player.downloads import (
+    DownloadCancelled, download_media, filesystem_path, media_download_target,
+)
+from iptv_player.storage.downloads import scan_download_folder
 
 
 def _format_size(size):
@@ -32,7 +37,28 @@ def _format_duration(seconds):
 
 class DownloadSignals(QObject):
     progress = pyqtSignal(object, object)
+    resumed = pyqtSignal(object)
     finished = pyqtSignal(str, str)
+
+
+class ScanSignals(QObject):
+    finished = pyqtSignal(str, object, str)
+
+
+class DownloadScanWorker(QRunnable):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.signals = ScanSignals()
+
+    @pyqtSlot()
+    def run(self):
+        try:
+            result = scan_download_folder(self.directory)
+        except OSError:
+            self.signals.finished.emit(self.directory, None, "The download folder could not be scanned.")
+        else:
+            self.signals.finished.emit(self.directory, result, "")
 
 
 class DownloadWorker(QRunnable):
@@ -55,15 +81,29 @@ class DownloadWorker(QRunnable):
                 last_sent_at is None or now - last_sent_at >= 0.2
                 or (total and written >= total)
             ):
+                if last_sent_at is None:
+                    self.signals.resumed.emit(written)
                 self.signals.progress.emit(written, total)
                 last_sent_at = now
                 last_sent = latest
 
         try:
+            directory = self.job["directory"]
+            options = {}
+            metadata = self.job.get("metadata")
+            if metadata is not None:
+                if not os.path.isdir(filesystem_path(directory)):
+                    raise OSError("The download folder is unavailable.")
+                directory, filename = media_download_target(
+                    directory, self.job["url"], metadata["title"],
+                    self.job["content_type"], self.job["stream_id"], metadata,
+                )
+                os.makedirs(filesystem_path(directory), exist_ok=True)
+                options["filename"] = filename
             destination = download_media(
-                self.job["url"], self.job["title"], self.job["directory"],
+                self.job["url"], self.job["title"], directory,
                 self.job["user_agent"], self.job["cancelled"],
-                report_progress,
+                report_progress, **options,
             )
         except DownloadCancelled:
             self.signals.finished.emit("Cancelled", "")
@@ -78,7 +118,15 @@ class DownloadWorker(QRunnable):
                 self.signals.finished.emit("Cancelled", "")
             else:
                 self.signals.finished.emit("Failed", "Network error while downloading.")
-        except (OSError, ValueError) as error:
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                message = "Storage is full."
+            elif error.__cause__ is not None:
+                message = "Network error while downloading; the partial file was kept."
+            else:
+                message = "The download folder is unavailable or could not be written."
+            self.signals.finished.emit("Failed", message)
+        except ValueError as error:
             self.signals.finished.emit("Failed", str(error))
         else:
             if latest is not None and latest != last_sent:
@@ -119,6 +167,9 @@ class DownloadsDialog(QDialog):
         self.cancel_button = QPushButton("Cancel selected")
         self.cancel_button.clicked.connect(self.cancel_selected)
         buttons.addWidget(self.cancel_button)
+        retry_button = QPushButton("Retry selected")
+        retry_button.clicked.connect(self.retry_selected)
+        buttons.addWidget(retry_button)
         buttons.addStretch()
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.close)
@@ -126,7 +177,17 @@ class DownloadsDialog(QDialog):
         layout.addLayout(buttons)
 
     def add_downloads(self, records, directory, user_agent, account_id):
-        for title, url, content_type, stream_id in records:
+        known = {
+            (job["account_id"], job["content_type"], job["stream_id"])
+            for job in self.jobs if job["state"] != "Cancelled"
+        }
+        added = 0
+        for record in records:
+            title, url, content_type, stream_id = record[:4]
+            identity = (account_id, content_type, stream_id)
+            if identity in known:
+                continue
+            known.add(identity)
             item = QListWidgetItem()
             job = {
                 "title": title, "url": url, "directory": directory,
@@ -134,11 +195,14 @@ class DownloadsDialog(QDialog):
                 "state": "Queued", "item": item, "written": 0, "total": 0,
                 "account_id": account_id, "content_type": content_type,
                 "stream_id": stream_id,
+                "metadata": record[4] if len(record) > 4 else None,
             }
             self.jobs.append(job)
             self.list.addItem(item)
             self._update_item(job)
+            added += 1
         self._start_next()
+        return added
 
     @staticmethod
     def _update_item(job, detail=""):
@@ -169,6 +233,7 @@ class DownloadsDialog(QDialog):
         worker = DownloadWorker(job)
         self.worker = worker
         worker.signals.progress.connect(self._progress)
+        worker.signals.resumed.connect(self._resume_offset)
         worker.signals.finished.connect(self._finished)
         self.pool.start(worker)
 
@@ -185,6 +250,10 @@ class DownloadsDialog(QDialog):
             self.progress.setFormat("Downloading…")
         self._render_metrics(time.monotonic())
 
+    @pyqtSlot(object)
+    def _resume_offset(self, written):
+        self._last_sample_bytes = written
+
     def _sample_speed(self):
         if self.current is None:
             return
@@ -193,7 +262,11 @@ class DownloadsDialog(QDialog):
         if elapsed <= 0:
             return
         written = self.current["written"]
-        self._speed = max(0, written - self._last_sample_bytes) / elapsed
+        current_speed = max(0, written - self._last_sample_bytes) / elapsed
+        self._speed = (
+            current_speed if self._speed is None
+            else (self._speed * 2 + current_speed) / 3
+        )
         self._last_sample_at = now
         self._last_sample_bytes = written
         self._render_metrics(now)
@@ -245,6 +318,15 @@ class DownloadsDialog(QDialog):
     def cancel_all(self):
         self.list.selectAll()
         self.cancel_selected()
+
+    def retry_selected(self):
+        selected = set(self.list.row(item) for item in self.list.selectedItems())
+        for index, job in enumerate(self.jobs):
+            if index in selected and job["state"] == "Failed":
+                job["cancelled"].clear()
+                job["state"] = "Queued"
+                self._update_item(job)
+        self._start_next()
 
     def has_active_downloads(self):
         return self.current is not None or any(

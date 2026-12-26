@@ -175,19 +175,24 @@ The menu's **Downloads** action or the button beside the status bar opens the qu
 at a time. The active download shows transferred and total size, recent speed,
 elapsed time, and estimated time remaining. Total size and remaining time are
 shown as unknown when the provider does not supply a usable file size.
-Select queued or active items and choose **Cancel selected** to
-cancel them. Closing the queue window does not stop downloads. To exit while
+Select queued or active items and choose **Cancel selected** to cancel them;
+failed items can be selected and retried. Duplicate items in the queue are
+skipped. Closing the queue window does not stop downloads. To exit while
 downloads are active, cancel them and wait for cancellation to finish. Use the
 **Downloads** button to reopen the queue.
 
-Existing files are never overwritten, and incomplete files are removed when
-possible. Completed downloads are linked to the account that downloaded them.
+New downloads use Android-compatible names under `Movies` or
+`Series/<series name>`. Transfers use `.part` files and resume after an
+interruption when the provider supports HTTP range requests; a provider that
+ignores ranges starts the file again. Failed transfers keep their partial files
+for a retry, while cancelling an active transfer removes its partial file.
+Existing files are never overwritten. Completed downloads are linked to the account that downloaded them.
 When playing the same movie or episode, the local file is used if it still
 exists; otherwise playback uses the provider stream. The queue is not restored
-after exiting. Files downloaded before location tracking was added are not
-linked automatically; files copied into the folder are not automatically
-matched to catalog items. Existing indexed files remain linked when the folder
-changes. Direct HTTP/HTTPS media
+after exiting. The selected folder is scanned in the background for
+Android-tagged files from the same provider. Untagged movies under `Movies`
+can also match by cleaned title; untagged episodes are not guessed.
+Existing indexed files remain linked when the folder changes. Direct HTTP/HTTPS media
 files are supported; HLS playlists and live recording are not supported.
 Download only content you are authorized to save.
 
@@ -218,12 +223,14 @@ version already implements every feature:
 - **Download management:** Remember the chosen download folder; report an
   unavailable folder rather than silently switching locations. Show transferred
   and total size, speed, elapsed time, and remaining time when known. Allow
-  cancellation and reopening the download window while the app remains running.
+  cancellation, retry of failed items, and reopening the download window while
+  the app remains running. Save to Android-compatible movie and series paths;
+  retain partial files after errors and resume them with HTTP ranges.
 - **Local-first playback:** Index completed movie and episode files by account,
   content type, and media ID. Play the indexed file when it exists; otherwise
   use the provider URL. Existing indexed files continue working after changing
-  the download folder. Files copied into a folder are not automatically
-  matched, and the desktop queue does not resume after the app exits.
+  the download folder. Scan for matching Android-tagged files and untagged
+  movies in the chosen folder. The desktop queue does not resume after exit.
 
 ## History tab
 
