@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from iptv_player.provider.workers import FetchDataWorker
+from iptv_player.provider.workers import FetchDataWorker, MovieInfoFetcher
 
 
 class FetchDataWorkerTests(unittest.TestCase):
@@ -33,6 +34,16 @@ class FetchDataWorkerTests(unittest.TestCase):
             worker.favorites_file,
             "provider_favorites.first-account.json",
         )
+
+    def test_movie_details_error_does_not_expose_provider_error(self):
+        worker = MovieInfoFetcher("server", "user", "password", 1, hide_error_details=True)
+        errors = []
+        worker.signals.error.connect(errors.append)
+        with patch("iptv_player.provider.workers.XtreamClient", side_effect=RuntimeError("private")), \
+             patch("builtins.print") as output:
+            worker.run()
+        self.assertEqual(errors, ["Provider request failed"])
+        output.assert_called_once_with("Movie details request failed")
 
 
 if __name__ == "__main__":

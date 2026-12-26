@@ -401,13 +401,14 @@ class MovieInfoFetcherSignals(QObject):
     error       = pyqtSignal(str)
 
 class MovieInfoFetcher(QRunnable):
-    def __init__(self, server, username, password, vod_id, parent=None):
+    def __init__(self, server, username, password, vod_id, parent=None, hide_error_details=False):
         super().__init__()
         self.server     = server
         self.username   = username
         self.password   = password
         self.vod_id     = vod_id
         self.parent     = parent
+        self.hide_error_details = hide_error_details
         self.user_agent = getattr(parent, "current_user_agent", "")
         self.signals    = MovieInfoFetcherSignals()
 
@@ -443,8 +444,12 @@ class MovieInfoFetcher(QRunnable):
             #Return movie info data
             self.signals.finished.emit(vod_info, vod_data)
         except Exception as e:
-            print(f"Failed fetching movie info: {e}")
-            self.signals.error.emit(str(e))
+            if self.hide_error_details:
+                print("Movie details request failed")
+                self.signals.error.emit("Provider request failed")
+            else:
+                print(f"Failed fetching movie info: {e}")
+                self.signals.error.emit(str(e))
 
 class SeriesInfoFetcherSignals(QObject):
     finished    = pyqtSignal(dict, bool)
@@ -492,7 +497,7 @@ class SeriesInfoFetcher(QRunnable):
             self.signals.finished.emit(series_info_data, self.is_show_request)
         except Exception as e:
             if self.hide_error_details:
-                print("Download link export request failed")
+                print("Series details request failed")
                 self.signals.error.emit("Provider request failed")
             else:
                 print(f"Failed fetching series info: {e}")

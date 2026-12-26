@@ -127,6 +127,7 @@ from iptv_player.ui.widgets import (
 )
 from iptv_player.ui.poster_catalog import PosterCache, PosterDelegate
 from iptv_player.ui.browse_catalog import BrowseCatalog
+from iptv_player.ui.browse_details import BrowseDetailsDialog
 from iptv_player.download_links import (
     download_link_text,
     episode_download_title,
@@ -1512,6 +1513,10 @@ class IPTVPlayerApp(QMainWindow):
         if not hasattr(self, "history_widgets"):
             return
         entries = load_history(self.history_file) if self.history_file else []
+        self._history_entries = entries
+        dialog = getattr(self, "_browse_details", None)
+        if dialog is not None and getattr(self, "_browse_details_account", None) == self.active_account_id:
+            dialog.set_history(entries)
         preserve_state = getattr(self, '_history_display_file', None) == self.history_file
         for stream_type, history_list in self.history_widgets.items():
             populate_history_tree(
@@ -2798,6 +2803,40 @@ class IPTVPlayerApp(QMainWindow):
 
     def _open_browse_entry(self, stream_type, entry):
         """Select a browse card in the existing catalog and information panel."""
+        siblings = self.browse_catalog.selected_row_entries(stream_type, entry)
+        if stream_type == "LIVE":
+            playlist = []
+            selected = -1
+            category_names = {
+                str(category.get("category_id", "")): str(category.get("category_name", ""))
+                for category in self.categories_per_stream_type.get("LIVE", [])
+            }
+            for data in siblings:
+                metadata = self._history_metadata("LIVE", data)
+                if not metadata:
+                    continue
+                category_id = str(data.get("category_id", ""))
+                metadata.update({
+                    "source_category_id": category_id,
+                    "source_category_name": category_names.get(category_id, ""),
+                })
+                url = data.get("url") or self._history_entry_url(metadata)
+                if not url:
+                    continue
+                if str(data.get("stream_id")) == str(entry.get("stream_id")):
+                    selected = len(playlist)
+                playlist.append({"name": metadata["title"], "url": url, "history": metadata})
+            if selected < 0:
+                self.animate_progress(0, 100, "This channel cannot be played", "error")
+                return
+            item = playlist[selected]
+            self._browse_playback_queue = (playlist, selected, item["name"])
+            try:
+                self.play_item(item["url"], item["name"], item["history"])
+            finally:
+                self._browse_playback_queue = None
+            return
+        position = self.browse_catalog.save_position()
         if not self._open_browse_category(stream_type, str(entry.get("category_id", ""))):
             return
         id_key = "series_id" if stream_type == "Series" else "stream_id"
@@ -2809,10 +2848,152 @@ class IPTVPlayerApp(QMainWindow):
             if isinstance(data, dict) and str(data.get(id_key, "")) == stream_id:
                 list_widget.setCurrentItem(item)
                 self._scroll_to_catalog_item(list_widget, item)
+                dialog = None
+                if stream_type in ("Movies", "Series"):
+                    previous = getattr(self, "_browse_details", None)
+                    if previous is not None:
+                        previous.close()
+                    dialog = BrowseDetailsDialog(
+                        stream_type, data, self.poster_cache,
+                        history=getattr(self, "_history_entries", ()),
+                        dark=application_palette_is_dark(QApplication.instance()), parent=self,
+                    )
+                    dialog.playlist_entries = siblings
+                    dialog.category = str(self._selected_category(stream_type)[0] or "")
+                    dialog.set_favorite(self._current_favorite_state(stream_type, data))
+                    dialog.setAttribute(Qt.WA_DeleteOnClose)
+                    self._browse_details = dialog
+                    self._browse_details_account = self.active_account_id
+                    dialog.finished.connect(
+                        lambda _result, current=dialog: self._clear_browse_details(current)
+                    )
+                    dialog.favorite_requested.connect(
+                        lambda current=dialog: self._favorite_browse_detail(current)
+                    )
+                    dialog.play_requested.connect(
+                        lambda episode, season, current=dialog:
+                        self._play_browse_detail(current, episode, season)
+                    )
+                    dialog.download_requested.connect(
+                        lambda season, current=dialog: self._download_browse_detail(current, season)
+                    )
+                    dialog.episode_download_requested.connect(
+                        lambda episode, season, current=dialog:
+                        self._download_browse_episode(current, episode, season)
+                    )
                 self.prev_clicked_streaming_item = None
                 self.streaming_item_clicked(item)
+                if dialog is not None:
+                    self.tab_widget.setCurrentWidget(self.browse_tab)
+                    self.browse_catalog.restore_position(position)
+                    dialog.show()
                 return
         self.animate_progress(0, 100, "Item is unavailable in this category", "error")
+
+    def _clear_browse_details(self, dialog):
+        if getattr(self, "_browse_details", None) is dialog:
+            self._browse_details = None
+
+    def _current_browse_details(self, kind):
+        dialog = getattr(self, "_browse_details", None)
+        if (dialog is None or dialog.kind != kind
+                or getattr(self, "_browse_details_account", None) != self.active_account_id):
+            return None
+        item = self.streaming_list_widgets[kind].currentItem()
+        data = item.data(Qt.UserRole) if item is not None else None
+        key = "series_id" if kind == "Series" else "stream_id"
+        if not isinstance(data, dict) or str(data.get(key)) != str(dialog.entry.get(key)):
+            return None
+        return dialog
+
+    def _favorite_browse_detail(self, dialog):
+        if self._current_browse_details(dialog.kind) is not dialog:
+            self.animate_progress(0, 100, "The selected item is no longer available", "error")
+            return
+        self.favorite_button_pressed(dialog.kind, self.info_boxes[dialog.kind])
+        dialog.set_favorite(self._current_favorite_state(dialog.kind, dialog.entry))
+        self._refresh_browse_catalog()
+
+    def _download_browse_detail(self, dialog, season):
+        if self._current_browse_details(dialog.kind) is not dialog:
+            self.animate_progress(0, 100, "The selected item is no longer available", "error")
+            return
+        title = dialog.entry.get("name", dialog.kind)
+        if dialog.kind == "Movies":
+            self._export_download_links("movie", title, dialog.entry, "download")
+            return
+        seasons = dialog._seasons
+        chosen = seasons.get(season, []) if season is not None else [
+            episode for episodes in seasons.values() for episode in episodes
+        ]
+        if not chosen:
+            self.animate_progress(0, 100, "No episodes available", "error")
+            return
+        if QMessageBox.question(
+            dialog, "Download", f"Download {len(chosen)} episodes?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        if season is None:
+            self._export_download_links("series", title, dialog.entry, "download")
+        else:
+            self._export_download_links(
+                "season", f"{title} - Season {season}",
+                {"season": season, "series_title": title, "episodes": chosen}, "download",
+            )
+
+    def _play_browse_detail(self, dialog, episode, season):
+        if self._current_browse_details(dialog.kind) is not dialog:
+            self.animate_progress(0, 100, "The selected item is no longer available", "error")
+            return
+        if dialog.kind == "Movies":
+            entries = dialog.playlist_entries
+        else:
+            entries = dialog._seasons.get(season, [])
+        playlist = []
+        selected = -1
+        for data in entries:
+            metadata = self._history_metadata(dialog.kind, data)
+            if not metadata:
+                continue
+            if dialog.kind == "Series":
+                metadata.update({
+                    "series_id": str(dialog.entry.get("series_id", "")),
+                    "series_title": str(dialog.entry.get("name", "")),
+                    "series_category_id": str(dialog.entry.get("category_id", "")),
+                    "season": str(season),
+                })
+                url = data.get("url") or self._episode_download_url(data)
+            else:
+                url = data.get("url") or self._history_entry_url(metadata)
+            if not url:
+                continue
+            id_key = "stream_id" if dialog.kind == "Movies" else "id"
+            target = dialog.entry if dialog.kind == "Movies" else episode
+            if isinstance(target, dict) and str(data.get(id_key)) == str(target.get(id_key)):
+                selected = len(playlist)
+            playlist.append({"name": metadata["title"], "url": url, "history": metadata})
+        if selected < 0:
+            self.animate_progress(0, 100, "This item cannot be played", "error")
+            return
+        item = playlist[selected]
+        self._browse_playback_queue = (playlist, selected, item["name"])
+        try:
+            self.play_item(item["url"], item["name"], item["history"])
+        finally:
+            self._browse_playback_queue = None
+
+    def _download_browse_episode(self, dialog, episode, season):
+        if self._current_browse_details("Series") is not dialog:
+            self.animate_progress(0, 100, "The selected item is no longer available", "error")
+            return
+        if not isinstance(episode, dict):
+            self.animate_progress(0, 100, "This episode cannot be downloaded", "error")
+            return
+        title = episode.get("title") or episode.get("name") or "Episode"
+        data = dict(episode, _download_series_title=dialog.entry.get("name", ""),
+                    _download_season=season)
+        self._export_download_links("episode", title, data, "download")
 
     def _open_browse_category(self, stream_type, category_id):
         """Open a complete provider category in the existing catalog."""
@@ -5566,7 +5747,11 @@ class IPTVPlayerApp(QMainWindow):
         QMessageBox.information(self, title, msg)
 
     def fetch_vod_info(self, vod_id, generation=None):
-        movie_info_fetcher = MovieInfoFetcher(self.server, self.username, self.password, vod_id, self)
+        dialog = self._current_browse_details("Movies")
+        movie_info_fetcher = MovieInfoFetcher(
+            self.server, self.username, self.password, vod_id, self,
+            hide_error_details=dialog is not None,
+        )
         movie_info_fetcher.signals.finished.connect(
             lambda vod_info, vod_data, token=generation:
             self.process_vod_info(vod_info, vod_data, token)
@@ -5576,6 +5761,8 @@ class IPTVPlayerApp(QMainWindow):
             self._get_programme_service().seed(aid, "Movies", item_id, info)
         )
         movie_info_fetcher.signals.error.connect(self.on_fetch_data_error)
+        if dialog is not None:
+            movie_info_fetcher.signals.error.connect(dialog.show_error)
         self.threadpool.start(movie_info_fetcher)
 
     def process_vod_info(self, vod_info, vod_data, generation=None):
@@ -5602,6 +5789,9 @@ class IPTVPlayerApp(QMainWindow):
             "tmdb_id": ("tmdb_id", "tmdb"),
         }.items():
             vod_info[field] = metadata_value(sources, *aliases)
+        dialog = self._current_browse_details("Movies")
+        if dialog is not None:
+            dialog.show_movie(vod_info, vod_data)
         movie_img_url = vod_info.get('movie_image', 0)
 
         self.fetch_image(movie_img_url, 'Movies', generation)
@@ -5666,7 +5856,11 @@ class IPTVPlayerApp(QMainWindow):
         if getattr(self.series_info_box, '_series_synopsis_id', None) != synopsis_id:
             self.series_info_box._series_synopsis = "—"
             self.series_info_box._series_synopsis_id = synopsis_id
-        series_info_fetcher = SeriesInfoFetcher(self.server, self.username, self.password, series_id, is_show_request, self)
+        dialog = self._current_browse_details("Series") if not is_show_request else None
+        series_info_fetcher = SeriesInfoFetcher(
+            self.server, self.username, self.password, series_id, is_show_request, self,
+            hide_error_details=dialog is not None,
+        )
         series_info_fetcher.signals.finished.connect(
             lambda series_info, show_request, token=generation:
             self.process_series_info(series_info, show_request, token)
@@ -5678,6 +5872,8 @@ class IPTVPlayerApp(QMainWindow):
         series_info_fetcher.signals.error.connect(
             lambda error, token=generation: self._series_info_fetch_failed(error, token)
         )
+        if dialog is not None:
+            series_info_fetcher.signals.error.connect(dialog.show_error)
         self.threadpool.start(series_info_fetcher)
 
     def _series_info_fetch_failed(self, error, generation):
@@ -5700,6 +5896,9 @@ class IPTVPlayerApp(QMainWindow):
         if not self._is_current_info_request("Series", generation):
             return
         if not series_info_data:
+            dialog = self._current_browse_details("Series") if not is_show_request else None
+            if dialog is not None:
+                dialog.show_error()
             self.animate_progress(0, 100, "Failed fetching series info", "error")
             return
 
@@ -5707,6 +5906,9 @@ class IPTVPlayerApp(QMainWindow):
             episodes = episodes_by_season(series_info_data.get('episodes'))
         except ValueError as error:
             logging.warning("Cannot load series episodes: %s", error)
+            dialog = self._current_browse_details("Series") if not is_show_request else None
+            if dialog is not None:
+                dialog.show_error()
             if is_show_request:
                 self._pending_history_series = None
                 self.series_navigation_level = 0
@@ -5748,6 +5950,9 @@ class IPTVPlayerApp(QMainWindow):
         if series_info.get('plot'):
             self.series_info_box._series_synopsis = series_info['plot']
         self._update_series_description()
+        dialog = self._current_browse_details("Series") if not is_show_request else None
+        if dialog is not None:
+            dialog.show_series(series_info, episodes)
 
         if is_show_request:
             self.streaming_list_widgets['Series'].clear()
@@ -7509,6 +7714,9 @@ class IPTVPlayerApp(QMainWindow):
         # not the cached `currently_loaded_streams` array. For Series in episode
         # mode (navigation level 2) that means the list shows episodes of the open
         # season; for movies it's the open category; for LIVE it's the open category.
+        browse_queue = getattr(self, "_browse_playback_queue", None)
+        if browse_queue is not None:
+            return browse_queue
         try:
             current_tab_idx = self.tab_widget.currentIndex()
             tab_name = self.tab_widget.tabText(current_tab_idx)

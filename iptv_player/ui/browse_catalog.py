@@ -15,11 +15,11 @@ from iptv_player.utils.sorting import BROWSE_SORT_MODES, ordered_catalog_entries
 
 
 _BACKGROUND = QColor("#141414")
-_CARD_BACKGROUND = QColor("#292929")
-_TEXT = QColor("#f5f5f5")
+_CARD_BACKGROUND = QColor("#181818")
+_TEXT = QColor("#ffffff")
 _ACCENT = QColor("#e50914")
 _MARGIN = 20
-_CARD_GAP = 12
+_CARD_GAP = 10
 
 
 class _CategoryCanvas(QAbstractScrollArea):
@@ -45,7 +45,7 @@ class _CategoryCanvas(QAbstractScrollArea):
 
     @staticmethod
     def _metrics(row):
-        return (180, 101, 177) if row["type"] == "LIVE" else (140, 210, 286)
+        return (208, 117, 193) if row["type"] == "LIVE" else (136, 204, 280)
 
     def set_rows(self, rows, grid=False):
         self._rows = rows
@@ -257,6 +257,7 @@ class _CategoryCanvas(QAbstractScrollArea):
         row, index = self._selected or (0, 0)
         key = event.key()
         if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self._selected = (row, index)
             self.entry_selected.emit(self._rows[row]["type"], self._rows[row]["items"][index][0])
             return
         if self._grid and key in (Qt.Key_Up, Qt.Key_Down):
@@ -312,11 +313,11 @@ class BrowseCatalog(QWidget):
         self._query = ""
         self.setObjectName("browseCatalog")
         self.setStyleSheet("""
-            QWidget#browseCatalog { background: #141414; color: #f5f5f5; }
-            QLineEdit, QComboBox { background: #282828; color: #f5f5f5;
-                border: 0; border-radius: 12px; padding: 8px; }
-            QToolButton { background: #282828; color: #f5f5f5; border: 0;
-                border-radius: 12px; padding: 8px 14px; }
+            QWidget#browseCatalog { background: #141414; color: #ffffff; }
+            QLineEdit, QComboBox { background: #2a2a2a; color: #ffffff;
+                border: 0; border-radius: 20px; padding: 8px 14px; }
+            QToolButton { background: #2a2a2a; color: #ffffff; border: 0;
+                border-radius: 20px; padding: 8px 14px; }
             QToolButton::menu-indicator { image: none; }
             QPushButton { background: transparent; color: #f5f5f5; border: 0;
                 border-radius: 12px; padding: 8px 14px; }
@@ -325,7 +326,7 @@ class BrowseCatalog(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 8)
         header = QHBoxLayout()
-        brand = QLabel("IPTV PLAYER")
+        brand = QLabel("STREAMNATOR")
         brand.setStyleSheet("color: #e50914; font-size: 19px; font-weight: bold;")
         header.addWidget(brand)
         self.search = QLineEdit()
@@ -333,7 +334,7 @@ class BrowseCatalog(QWidget):
         self.search.setClearButtonEnabled(True)
         header.addWidget(self.search, 1)
         self.menu_button = QToolButton()
-        self.menu_button.setText("Menu")
+        self.menu_button.setText("⋮")
         self.menu_button.setToolTip("Menu")
         self.menu_button.setPopupMode(QToolButton.InstantPopup)
         header.addWidget(self.menu_button)
@@ -367,11 +368,11 @@ class BrowseCatalog(QWidget):
             ("Sort: Rating low", "rating_asc"),
         ):
             self.sort_selector.addItem(label, mode)
-        navigation.addWidget(self.sort_selector)
         self.category = QComboBox()
         self.category.addItem("All categories", None)
         self.category.currentIndexChanged.connect(self._apply_filters)
         navigation.addWidget(self.category)
+        navigation.addWidget(self.sort_selector)
         layout.addLayout(navigation)
 
         self.canvas = _CategoryCanvas(artwork_cache, self)
@@ -406,6 +407,51 @@ class BrowseCatalog(QWidget):
                     groups[key]["items"].append((entry, normalize_search_text(str(title))))
         self._groups = [group for group in self._groups if group["items"]]
         self._refresh_categories()
+
+    def selected_row_entries(self, kind, entry):
+        selected = self.canvas._selected
+        if selected is None:
+            return [entry]
+        row_index, index = selected
+        if row_index >= len(self.canvas._rows):
+            return [entry]
+        row = self.canvas._rows[row_index]
+        if (row["type"] != kind or index >= len(row["items"])
+                or row["items"][index][0] is not entry):
+            return [entry]
+        return [item[0] for item in row["items"]]
+
+    def save_position(self):
+        canvas = self.canvas
+        offsets = {
+            canvas._rows[index]["key"]: value for index, value in canvas._offsets.items()
+            if index < len(canvas._rows)
+        }
+        selected = None
+        if canvas._selected is not None:
+            row, index = canvas._selected
+            if row < len(canvas._rows) and index < len(canvas._rows[row]["items"]):
+                selected = (canvas._rows[row]["key"], canvas._rows[row]["items"][index][0])
+        return canvas.verticalScrollBar().value(), offsets, selected
+
+    def restore_position(self, position):
+        scroll, offsets, selected = position
+        canvas = self.canvas
+        canvas._offsets = {
+            index: min(offsets[row["key"]], max(0, len(row["items"]) - 1))
+            for index, row in enumerate(canvas._rows) if row["key"] in offsets
+        }
+        if selected is not None:
+            key, entry = selected
+            for row_index, row in enumerate(canvas._rows):
+                if row["key"] != key:
+                    continue
+                index = next((i for i, item in enumerate(row["items"]) if item[0] is entry), None)
+                if index is not None:
+                    canvas._selected = (row_index, index)
+                break
+        canvas.verticalScrollBar().setValue(scroll)
+        canvas.viewport().update()
 
     def _set_kind(self, kind):
         self._kind = kind

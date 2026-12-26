@@ -81,15 +81,16 @@ If macOS blocks the launch and you trust the copy you downloaded:
 
 ## Main interface
 
-The main **Browse** screen shows horizontal rows for provider categories.
+The main **Browse** screen uses the StreamNator header and Android-sized cards
+in horizontal rows for provider categories.
 Use the menu at the top right to open **Watch history**, **Account info**,
 **Downloads**, **Catalog tools**, or **Settings**. On other pages, use
 **Browse** at the top to return. The startup page can be chosen under
 **Settings → Content**, including an option to restore the last selected page;
 existing account preferences are preserved.
 
-Select a card or open **Catalog tools** from the menu to reach the existing
-Live, Movies, or Series three-column view:
+Open **Catalog tools** from the menu to reach the existing Live, Movies, or
+Series three-column view:
 - **Left column:** categories
 - **Middle column:** items available in the selected category
 - **Right column:** information about the currently selected item
@@ -112,8 +113,10 @@ categories** to return to the rows. The **Sort** selector orders items in each
 row and category grid by provider order, A–Z, Z–A, or provider rating (high or
 low first). Unrated items remain last when sorting by rating. The choice is
 remembered per account and does not change the separate catalog-list sorting
-settings. Select a card to open its existing
-information panel and playback controls. Right-click a movie or series card,
+settings. Select a movie or series card to open its details window with artwork,
+metadata, favorites and download controls. In a series, choose a season and
+select an episode to play it; right-click an episode to download it. Select a
+Live TV card to play the channel. Right-click a movie or series card,
 or its row heading, to download the selection or the shown row. Hidden provider
 categories remain hidden.
 

@@ -6,10 +6,12 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtGui import QPalette
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QListView, QAbstractItemView
+from PyQt5.QtWidgets import QApplication, QListView, QAbstractItemView, QMessageBox
 
 from iptv_player.ui.browse_catalog import BrowseCatalog
+from iptv_player.ui.browse_details import BrowseDetailsDialog, _progress_text
 from iptv_player.ui.poster_catalog import PosterCache
 
 
@@ -104,6 +106,16 @@ class BrowseCatalogTests(unittest.TestCase):
         self.assertEqual(selected[0][0], "Movies")
         self.assertEqual(selected[0][1]["stream_id"], 1)
 
+    def test_keyboard_open_retains_the_visible_row_for_playback(self):
+        selected = []
+        self.browser.entry_selected.connect(lambda kind, entry: selected.append((kind, entry)))
+        QTest.keyClick(self.browser.canvas, Qt.Key_Return)
+        kind, entry = selected[0]
+        self.assertEqual(
+            [item["stream_id"] for item in self.browser.selected_row_entries(kind, entry)],
+            [1, 2],
+        )
+
     def test_row_heading_opens_category_and_arrows_still_scroll(self):
         entries = [{"stream_id": index, "category_id": "1", "name": str(index)}
                    for index in range(50)]
@@ -155,13 +167,15 @@ class BrowseCatalogTests(unittest.TestCase):
         self.assertEqual(canvas._hit_test(QPoint(30, canvas.viewport().height() - 60))[0],
                          "card")
 
-    def test_browse_card_opens_existing_movie_details_in_main_window(self):
+    def test_browse_card_opens_movie_and_series_details(self):
         from IPTVPlayer import IPTVPlayerApp
 
         with tempfile.TemporaryDirectory() as directory, \
              patch("IPTVPlayer.writable_data_directory", return_value=directory), \
              patch.object(IPTVPlayerApp, "load_default_auto_update"), \
              patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"), \
              patch.object(IPTVPlayerApp, "fetch_vod_info") as fetch:
             window = IPTVPlayerApp()
             self.addCleanup(window.close)
@@ -194,7 +208,9 @@ class BrowseCatalogTests(unittest.TestCase):
             self.assertIs(window.tab_widget.currentWidget(), window.browse_tab)
             QTest.mouseClick(window.browse_catalog.canvas.viewport(), Qt.LeftButton,
                              pos=QPoint(30, 50))
-            self.assertIs(window.tab_widget.currentWidget(), window.movies_tab)
+            self.assertIs(window.tab_widget.currentWidget(), window.browse_tab)
+            movie_dialog = window._browse_details
+            self.assertEqual(movie_dialog.kind, "Movies")
             self.assertEqual(window.movies_info_box.name.text(), "Film")
             self.assertEqual(window.category_list_movies.currentItem().data(Qt.UserRole)["category_id"], "1")
             self.assertEqual(window.streaming_list_movies.count(), 1)
@@ -203,6 +219,12 @@ class BrowseCatalogTests(unittest.TestCase):
                 window.process_vod_info({"cast": "Actor One"}, {})
             self.assertEqual(window.movies_info_box.cast.text(), "Cast: Actor One")
             self.assertEqual(window.movies_info_box.description.text(), "Catalog description")
+            self.assertEqual(movie_dialog.cast.text(), "Actors: Actor One")
+            self.assertEqual(movie_dialog.description.text(), "Catalog description")
+            self.assertEqual(movie_dialog.description.textFormat(), Qt.PlainText)
+            movie_dialog.set_history([{"key": "Movies:1", "position_ms": 60000,
+                                       "duration_ms": 240000}])
+            self.assertEqual(movie_dialog.progress.text(), "Stopped at 1:00 of 4:00 (25%)")
             with patch.object(window, "_favorite_reordering_enabled", return_value=True):
                 window._update_favorite_reordering("Movies")
                 self.assertEqual(window.streaming_list_movies.viewMode(), QListView.ListMode)
@@ -214,12 +236,176 @@ class BrowseCatalogTests(unittest.TestCase):
                 window._open_browse_entry("Series", entries["Series"][0])
                 window.process_series_info(
                     {"info": {"description": "Series plot"},
-                     "episodes": {"1": [{"id": 31}]}}, False
+                     "episodes": {"1": [{"id": 31, "title": "Pilot",
+                                            "container_extension": "mp4"}]}}, False
                 )
+            series_dialog = window._browse_details
+            self.assertIs(window.tab_widget.currentWidget(), window.browse_tab)
+            self.assertEqual(series_dialog.season.currentText(), "Season 1 (1)")
+            self.assertEqual(series_dialog.episodes.item(0).text(), "Pilot")
             self.assertEqual(window.series_info_box.name.text(), "Show")
             self.assertEqual(window.series_info_box.cast.text(), "Cast: Catalog Actor")
             self.assertEqual(window.series_info_box.description.text(), "Series plot")
+            self.assertEqual(series_dialog.description.text(), "Series plot")
             window.close()
+
+    def test_series_detail_playback_builds_episode_queue(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"), \
+             patch.object(IPTVPlayerApp, "fetch_series_info"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            entry = {"series_id": 3, "category_id": "3", "name": "Show",
+                     "stream_type": "series"}
+            window.process_data({}, {"LIVE": [], "Movies": [], "Series": [
+                {"category_id": "3", "category_name": "Shows"}]},
+                {"LIVE": [], "Movies": [], "Series": [entry]})
+            window.tab_widget.setCurrentWidget(window.browse_tab)
+            window._open_browse_entry("Series", entry)
+            dialog = window._browse_details
+            dialog.show_series({}, {"1": [
+                {"id": 31, "title": "Pilot", "container_extension": "mp4"},
+                {"id": 32, "title": "Second", "container_extension": "mp4"},
+            ]})
+            queues = []
+            with patch.object(window, "_episode_download_url", side_effect=lambda e: f"local-{e['id']}"), \
+                 patch.object(window, "play_item", side_effect=lambda url, title, history: queues.append(
+                     (url, title, history, window._collect_visible_playlist(url, history)))):
+                dialog.episodes.setCurrentRow(1)
+                QTest.keyClick(dialog.episodes, Qt.Key_Return)
+            self.assertEqual(queues[0][0:2], ("local-32", "Second"))
+            playlist, index, _ = queues[0][3]
+            self.assertEqual(index, 1)
+            self.assertEqual([item["name"] for item in playlist], ["Pilot", "Second"])
+            self.assertEqual(playlist[1]["history"]["series_id"], "3")
+            self.assertIsNone(window._browse_playback_queue)
+            with patch.object(window, "favorite_button_pressed") as favorite, \
+                 patch.object(window, "_refresh_browse_catalog"):
+                dialog.favorite.click()
+            favorite.assert_called_once_with("Series", window.info_boxes["Series"])
+            with patch("IPTVPlayer.QMessageBox.question", return_value=QMessageBox.Yes), \
+                 patch.object(window, "_export_download_links") as download:
+                window._download_browse_detail(dialog, "1")
+            self.assertEqual(download.call_args.args[0], "season")
+            self.assertEqual(len(download.call_args.args[2]["episodes"]), 2)
+            with patch.object(window, "_export_download_links") as download:
+                dialog.episode_download_requested.emit({"id": 31, "title": "Pilot"}, "1")
+            self.assertEqual(download.call_args.args[0], "episode")
+            self.assertEqual(download.call_args.args[2]["_download_series_title"], "Show")
+
+    def test_details_progress_handles_completed_and_unknown_duration(self):
+        self.assertEqual(_progress_text({"position_ms": 95000, "duration_ms": 100000}),
+                         "Watched")
+        self.assertEqual(_progress_text({"position_ms": 65000}), "Stopped at 1:05")
+        self.assertEqual(_progress_text({"position_ms": "invalid"}), "")
+
+    def test_details_respect_light_and_dark_themes(self):
+        for dark, expected in ((False, "#181818"), (True, "#ffffff")):
+            dialog = BrowseDetailsDialog("Movies", {"name": "Film"}, self.cache, dark=dark)
+            dialog.show()
+            self.app.processEvents()
+            self.assertEqual(dialog.title.palette().color(QPalette.WindowText).name(), expected)
+            dialog.close()
+
+    def test_movie_details_preserve_the_browse_row_playlist(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"), \
+             patch.object(IPTVPlayerApp, "fetch_vod_info"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            movies = [
+                {"stream_id": 1, "category_id": "1", "name": "First",
+                 "stream_type": "movie", "url": "local-1"},
+                {"stream_id": 2, "category_id": "1", "name": "Second",
+                 "stream_type": "movie", "url": "local-2"},
+            ]
+            window.process_data({}, {"LIVE": [], "Movies": [
+                {"category_id": "1", "category_name": "Action"}], "Series": []},
+                {"LIVE": [], "Movies": movies, "Series": []})
+            window.tab_widget.setCurrentWidget(window.browse_tab)
+            canvas = window.browse_catalog.canvas
+            canvas._selected = (0, 1)
+            canvas._offsets[0] = 1
+            entry = canvas._rows[0]["items"][1][0]
+            window._open_browse_entry("Movies", entry)
+            self.assertEqual(canvas._selected, (0, 1))
+            self.assertEqual(canvas._offsets[0], 1)
+            self.assertFalse(window._browse_details.isModal())
+            queues = []
+            with patch.object(window, "play_item", side_effect=lambda url, title, history: queues.append(
+                    window._collect_visible_playlist(url, history))):
+                window._browse_details.play_button.click()
+            playlist, index, title = queues[0]
+            self.assertEqual([item["name"] for item in playlist], ["First", "Second"])
+            self.assertEqual((index, title), (1, "Second"))
+
+    def test_live_card_plays_selected_channel_with_its_row(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            channels = [
+                {"stream_id": 1, "category_id": "1", "name": "First",
+                 "stream_type": "live", "url": "local-1"},
+                {"stream_id": 2, "category_id": "1", "name": "Second",
+                 "stream_type": "live", "url": "local-2"},
+            ]
+            window.process_data({}, {"LIVE": [
+                {"category_id": "1", "category_name": "News"}], "Movies": [], "Series": []},
+                {"LIVE": channels, "Movies": [], "Series": []})
+            window.tab_widget.setCurrentWidget(window.browse_tab)
+            canvas = window.browse_catalog.canvas
+            canvas._selected = (0, 1)
+            entry = canvas._rows[0]["items"][1][0]
+            queues = []
+            with patch.object(window, "play_item", side_effect=lambda url, title, history: queues.append(
+                    window._collect_visible_playlist(url, history))):
+                window._open_browse_entry("LIVE", entry)
+            playlist, index, title = queues[0]
+            self.assertEqual([item["name"] for item in playlist], ["First", "Second"])
+            self.assertEqual((index, title), (1, "Second"))
+            self.assertEqual(playlist[1]["history"]["source_category_name"], "News")
+            self.assertIs(window.tab_widget.currentWidget(), window.browse_tab)
+
+    def test_details_show_error_when_episode_data_is_invalid(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"), \
+             patch.object(IPTVPlayerApp, "fetch_series_info"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            entry = {"series_id": 3, "category_id": "3", "name": "Show",
+                     "stream_type": "series"}
+            window.process_data({}, {"LIVE": [], "Movies": [], "Series": [
+                {"category_id": "3", "category_name": "Shows"}]},
+                {"LIVE": [], "Movies": [], "Series": [entry]})
+            window._open_browse_entry("Series", entry)
+            window.process_series_info({"episodes": {"1": "invalid"}}, False)
+            self.assertEqual(window._browse_details.description.text(),
+                             "Could not load details. Try again.")
 
     def test_navigation_respects_hidden_pages_and_keeps_settings_accessible(self):
         from IPTVPlayer import IPTVPlayerApp
@@ -227,7 +413,8 @@ class BrowseCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch("IPTVPlayer.writable_data_directory", return_value=directory), \
              patch.object(IPTVPlayerApp, "load_default_auto_update"), \
-             patch.object(IPTVPlayerApp, "load_startup_credentials"):
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"):
             window = IPTVPlayerApp()
             self.addCleanup(window.close)
             window.tab_visibility["History"] = False
@@ -251,7 +438,8 @@ class BrowseCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch("IPTVPlayer.writable_data_directory", return_value=directory), \
              patch.object(IPTVPlayerApp, "load_default_auto_update"), \
-             patch.object(IPTVPlayerApp, "load_startup_credentials"):
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"):
             window = IPTVPlayerApp()
             self.addCleanup(window.close)
             first = os.path.join(directory, "first.json")
