@@ -17,6 +17,7 @@ import ctypes
 import json
 import logging
 import queue
+import re
 import threading
 import uuid
 from collections import Counter
@@ -110,9 +111,10 @@ from iptv_player.ui.theme import (
     grayscale_icon,
 )
 from iptv_player.ui.downloads import DownloadScanWorker, DownloadsDialog
+from iptv_player.ui.history_sync import HistorySync
 from iptv_player.storage.downloads import (
     account_download_index_file, load_download_index, local_or_stream,
-    prefer_local_playlist, remember_download,
+    device_list_name, prefer_local_playlist, remember_download,
 )
 from iptv_player.ui.dialogs.settings import (
     CategoryVisibilityDialog,
@@ -160,6 +162,7 @@ from iptv_player.storage import (
     provider_preferences_file,
     save_browse_sort_preference,
     remove_account_data_files,
+    continue_entries,
     record_history,
     remove_history_entries,
     remove_history_entry,
@@ -243,7 +246,6 @@ CONTENT_TAB_SPECS = (
 )
 CONTENT_TYPES = tuple(spec['stream_type'] for spec in CONTENT_TAB_SPECS)
 DEFAULT_TAB_ORDER = ("Browse", "History", "LIVE", "Movies", "Series", "Info", "Settings")
-LAST_SELECTED_TAB = "Last selected tab"
 
 
 
@@ -386,11 +388,8 @@ class IPTVPlayerApp(QMainWindow):
         self.content_enabled = {
             stream_type: True for stream_type in CONTENT_TYPES
         }
-        self.default_tab_key = "History"
         self.tab_visibility = {"History": True, "Info": True}
-        self.last_selected_tab_key = "History"
         self._applying_tab_order = False
-        self._restoring_tab_preferences = False
         self.epg_offset_minutes = 0
 
         self.category_search_bars   = {}
@@ -567,6 +566,8 @@ class IPTVPlayerApp(QMainWindow):
         status_layout = QHBoxLayout()
         status_layout.addWidget(self.progress_bar, 1)
         self.downloads_dialog = DownloadsDialog(self)
+        self.download_list_name = device_list_name(self.data_directory)
+        self.downloads_dialog.list_name = self.download_list_name
         self.downloads_dialog.download_completed.connect(self._remember_download)
         self._scanned_downloads = None
         self._download_scan_worker = None
@@ -1029,6 +1030,9 @@ class IPTVPlayerApp(QMainWindow):
             return
         self.save_window_layout()
         self._stop_embedded_player_process()
+        history_sync = getattr(self, "history_sync", None)
+        if history_sync is not None:
+            history_sync.flush()
         super().closeEvent(event)
 
     def update_user_data_file(self):
@@ -1350,64 +1354,17 @@ class IPTVPlayerApp(QMainWindow):
         finally:
             self._applying_tab_order = False
 
-    def _available_default_tabs(self):
-        """Return visible tabs in their user-defined order."""
-        return [
-            self.tab_widget.tabText(index)
-            for index in range(self.tab_widget.count())
-            if self.tab_widget.isTabVisible(index)
-        ]
-
-    def _refresh_default_tab_options(self, persist_if_changed=False):
-        """Keep the default-tab choices consistent with enabled content."""
-        if not hasattr(self, "default_tab_selector"):
-            return
-        available = self._available_default_tabs()
-        previous = self.default_tab_key
-        if previous != LAST_SELECTED_TAB and previous not in available:
-            self.default_tab_key = (
-                "History" if "History" in available
-                else (available[0] if available else "Settings")
-            )
-
-        self.default_tab_selector.blockSignals(True)
-        self.default_tab_selector.clear()
-        self.default_tab_selector.addItem(LAST_SELECTED_TAB)
-        self.default_tab_selector.addItems(available)
-        self.default_tab_selector.setCurrentText(self.default_tab_key)
-        self.default_tab_selector.blockSignals(False)
-        if persist_if_changed and self.default_tab_key != previous:
-            self._save_account_tab_preferences()
-
     def _load_account_tab_preferences(self, preferred_tab=None):
-        """Restore the tab order and startup tab owned by the active account."""
+        """Restore tab order and retain the current page when switching accounts."""
         saved = (
             load_provider_preferences(self.provider_preferences_file)
             if self.provider_preferences_file else {}
         )
-        self._restoring_tab_preferences = True
-        try:
-            self._apply_tab_order(saved.get("tab_order", DEFAULT_TAB_ORDER))
-            requested_default = saved.get("default_tab", "History")
-            self.default_tab_key = (
-                requested_default
-                if requested_default in (*DEFAULT_TAB_ORDER, LAST_SELECTED_TAB)
-                else "History"
-            )
-            requested_last = saved.get("last_selected_tab", "History")
-            self.last_selected_tab_key = (
-                requested_last if requested_last in DEFAULT_TAB_ORDER else "History"
-            )
-            self._refresh_default_tab_options()
-            if preferred_tab is None:
-                self._select_default_tab()
-            else:
-                self._select_tab_with_history_fallback(preferred_tab)
-        finally:
-            self._restoring_tab_preferences = False
+        self._apply_tab_order(saved.get("tab_order", DEFAULT_TAB_ORDER))
+        self._select_tab_with_history_fallback(preferred_tab or "Browse")
 
-    def _save_account_tab_preferences(self, last_selected_tab=None):
-        """Persist tab order and startup tab for the active IPTV account."""
+    def _save_account_tab_preferences(self):
+        """Persist tab order for the active IPTV account."""
         if not self.provider_preferences_file:
             return
         current = load_provider_preferences(self.provider_preferences_file)
@@ -1417,9 +1374,7 @@ class IPTVPlayerApp(QMainWindow):
                 current.get("hidden_categories", {}),
                 current.get("category_sorting", {}),
                 current.get("content_enabled", {}),
-                self._current_tab_order(),
-                self.default_tab_key,
-                last_selected_tab,
+                tab_order=self._current_tab_order(),
             )
         except OSError as error:
             logging.warning("Could not save tab preferences: %s", error)
@@ -1428,29 +1383,7 @@ class IPTVPlayerApp(QMainWindow):
         """Persist drag-and-drop tab changes without reacting during restoration."""
         if self._applying_tab_order:
             return
-        self._refresh_default_tab_options()
         self._save_account_tab_preferences()
-
-    def _default_tab_changed(self, tab_key):
-        """Persist the default visible tab selected in Settings."""
-        if not tab_key:
-            return
-        self.default_tab_key = tab_key
-        current_tab = self.tab_widget.tabText(self.tab_widget.currentIndex())
-        if tab_key == LAST_SELECTED_TAB and current_tab in DEFAULT_TAB_ORDER:
-            self.last_selected_tab_key = current_tab
-            self._save_account_tab_preferences(current_tab)
-        else:
-            self._save_account_tab_preferences()
-
-    def _select_default_tab(self):
-        """Select the configured tab after account preferences are restored."""
-        target = (
-            self.last_selected_tab_key
-            if self.default_tab_key == LAST_SELECTED_TAB
-            else self.default_tab_key
-        )
-        self._select_tab_with_history_fallback(target)
 
     def _select_tab_with_history_fallback(self, tab_key):
         """Select a visible tab by identity, falling back to History when hidden."""
@@ -1525,6 +1458,48 @@ class IPTVPlayerApp(QMainWindow):
                 preserve_state=preserve_state,
             )
         self._history_display_file = self.history_file
+        if hasattr(self, "browse_catalog"):
+            self._refresh_continue_watching(entries)
+
+    def _refresh_continue_watching(self, history):
+        """Show Continue Watching cards for history items the catalog still has."""
+        catalog = {}
+        for kind, id_key in (("Movies", "stream_id"), ("Series", "series_id")):
+            if self.content_enabled.get(kind):
+                for data in self.entries_per_stream_type.get(kind, []):
+                    catalog[kind, str(data.get(id_key))] = data
+        cards = []
+        for item in continue_entries(history):
+            kind = item["type"]
+            media_id = item.get("series_id" if kind == "Series" else "stream_id")
+            data = catalog.get((kind, str(media_id)))
+            if data is None:
+                continue
+            name = str(data.get("name") or item.get("title") or "")
+            if kind == "Series":
+                number = re.search(r"S0*(\d+)\s*E0*(\d+)", str(item.get("title", "")), re.I)
+                label = (f"S{number[1]} E{number[2]}" if number
+                         else f"Season {item.get('season', '')}")
+                name = f"{label} - {name}"
+            cards.append((kind, dict(data, name=name, _continue=item["key"])))
+        self.browse_catalog.set_continue(cards)
+
+    def _remove_continue_watching(self, card):
+        """Forget a Continue Watching card, including a series' other episodes."""
+        entries = load_history(self.history_file) if self.history_file else []
+        target = next((item for item in entries if item.get("key") == card.get("_continue")), None)
+        if target is None:
+            return
+        series_id = target.get("series_id") if target.get("type") == "Series" else None
+        keys = [item.get("key") for item in entries
+                if item.get("key") == target.get("key")
+                or (series_id and item.get("series_id") == series_id)]
+        try:
+            remove_history_entries(self.history_file, keys)
+        except OSError as error:
+            logging.warning("Could not update playback history: %s", error)
+            return
+        self.refresh_history_tab()
 
     def _show_history_context_menu(self, history_list, position):
         """Offer removal for the clicked history row or current selection."""
@@ -2774,6 +2749,7 @@ class IPTVPlayerApp(QMainWindow):
         self.browse_catalog.entries_download_requested.connect(
             self._download_browse_entries
         )
+        self.browse_catalog.continue_removal_requested.connect(self._remove_continue_watching)
         self.browse_tab_layout.addWidget(self.browse_catalog)
 
     def _refresh_browse_catalog(self):
@@ -2788,6 +2764,9 @@ class IPTVPlayerApp(QMainWindow):
             for kind in CONTENT_TYPES
         }
         self.browse_catalog.set_catalog(categories, entries)
+        self._refresh_continue_watching(
+            load_history(self.history_file) if self.history_file else []
+        )
 
     def _save_browse_sort_preference(self, preference):
         if not self.provider_preferences_file:
@@ -2803,6 +2782,24 @@ class IPTVPlayerApp(QMainWindow):
 
     def _open_browse_entry(self, stream_type, entry):
         """Select a browse card in the existing catalog and information panel."""
+        if entry.get("_continue"):
+            saved = next((item for item in load_history(self.history_file)
+                          if item.get("key") == entry["_continue"]), None)
+            if saved is None:
+                return
+            if stream_type == "Movies":
+                self.play_item(
+                    self._history_entry_url(saved), saved.get("title", ""),
+                    dict(saved, account_id=self.active_account_id),
+                )
+                return
+            entry = next(
+                (data for data in self.entries_per_stream_type.get("Series", [])
+                 if str(data.get("series_id")) == str(saved.get("series_id"))), None,
+            )
+            if entry is None:
+                self.animate_progress(0, 100, "This series is no longer available", "error")
+                return
         siblings = self.browse_catalog.selected_row_entries(stream_type, entry)
         if stream_type == "LIVE":
             playlist = []
@@ -2874,6 +2871,10 @@ class IPTVPlayerApp(QMainWindow):
                         lambda episode, season, current=dialog:
                         self._play_browse_detail(current, episode, season)
                     )
+                    dialog.continue_requested.connect(
+                        lambda episode, season, current=dialog:
+                        self._play_browse_detail(current, episode, season, resume=True)
+                    )
                     dialog.download_requested.connect(
                         lambda season, current=dialog: self._download_browse_detail(current, season)
                     )
@@ -2906,8 +2907,20 @@ class IPTVPlayerApp(QMainWindow):
             return None
         return dialog
 
+    def _is_open_browse_details(self, dialog):
+        """Play and download use the dialog's own data, so list selection may differ."""
+        return (getattr(self, "_browse_details", None) is dialog
+                and getattr(self, "_browse_details_account", None) == self.active_account_id)
+
     def _favorite_browse_detail(self, dialog):
-        if self._current_browse_details(dialog.kind) is not dialog:
+        # Playback moves the Series list to the episode; the series stays the target.
+        followed = (
+            dialog.kind == "Series" and self._is_open_browse_details(dialog)
+            and self.series_navigation_level > 0
+            and str((self.current_series_entry or {}).get("series_id"))
+            == str(dialog.entry.get("series_id"))
+        )
+        if not followed and self._current_browse_details(dialog.kind) is not dialog:
             self.animate_progress(0, 100, "The selected item is no longer available", "error")
             return
         self.favorite_button_pressed(dialog.kind, self.info_boxes[dialog.kind])
@@ -2915,7 +2928,7 @@ class IPTVPlayerApp(QMainWindow):
         self._refresh_browse_catalog()
 
     def _download_browse_detail(self, dialog, season):
-        if self._current_browse_details(dialog.kind) is not dialog:
+        if not self._is_open_browse_details(dialog):
             self.animate_progress(0, 100, "The selected item is no longer available", "error")
             return
         title = dialog.entry.get("name", dialog.kind)
@@ -2942,17 +2955,23 @@ class IPTVPlayerApp(QMainWindow):
                 {"season": season, "series_title": title, "episodes": chosen}, "download",
             )
 
-    def _play_browse_detail(self, dialog, episode, season):
-        if self._current_browse_details(dialog.kind) is not dialog:
+    def _play_browse_detail(self, dialog, episode, season, resume=False):
+        if not self._is_open_browse_details(dialog):
             self.animate_progress(0, 100, "The selected item is no longer available", "error")
             return
+        finale_id = None
         if dialog.kind == "Movies":
-            entries = dialog.playlist_entries
+            entries = [(None, data) for data in dialog.playlist_entries]
         else:
-            entries = dialog._seasons.get(season, [])
+            episodes = dialog.all_episodes()
+            finale_id = str(episodes[-1][1].get("id")) if episodes else None
+            # Continue queues the whole series so playback carries on into later seasons.
+            entries = episodes if resume else [
+                (season, data) for data in dialog._seasons.get(season, [])
+            ]
         playlist = []
         selected = -1
-        for data in entries:
+        for data_season, data in entries:
             metadata = self._history_metadata(dialog.kind, data)
             if not metadata:
                 continue
@@ -2961,7 +2980,8 @@ class IPTVPlayerApp(QMainWindow):
                     "series_id": str(dialog.entry.get("series_id", "")),
                     "series_title": str(dialog.entry.get("name", "")),
                     "series_category_id": str(dialog.entry.get("category_id", "")),
-                    "season": str(season),
+                    "season": str(data_season),
+                    "finale": str(data.get("id")) == finale_id,
                 })
                 url = data.get("url") or self._episode_download_url(data)
             else:
@@ -2979,12 +2999,13 @@ class IPTVPlayerApp(QMainWindow):
         item = playlist[selected]
         self._browse_playback_queue = (playlist, selected, item["name"])
         try:
-            self.play_item(item["url"], item["name"], item["history"])
+            self.play_item(item["url"], item["name"], item["history"],
+                           **({"resume": True} if resume else {}))
         finally:
             self._browse_playback_queue = None
 
     def _download_browse_episode(self, dialog, episode, season):
-        if self._current_browse_details("Series") is not dialog:
+        if not self._is_open_browse_details(dialog):
             self.animate_progress(0, 100, "The selected item is no longer available", "error")
             return
         if not isinstance(episode, dict):
@@ -3545,7 +3566,12 @@ class IPTVPlayerApp(QMainWindow):
             self._scanned_downloads = None
             return
         self._download_scan_pending = False
-        worker = DownloadScanWorker(self.download_directory)
+        list_name = getattr(self, "download_list_name", None)
+        worker = DownloadScanWorker(
+            self.download_directory,
+            path.join(self.download_directory, list_name) if list_name else None,
+            path.join(self.data_directory, "download_names.json") if list_name else None,
+        )
         self._download_scan_worker = worker
         worker.signals.finished.connect(self._download_scan_finished)
         self.threadpool.start(worker)
@@ -4472,16 +4498,6 @@ class IPTVPlayerApp(QMainWindow):
             )
             self.tab_visibility_checkboxes[tab_key] = checkbox
             self.content_group_layout.addWidget(checkbox)
-        self.content_group_layout.addSpacing(20)
-        self.content_group_layout.addWidget(QLabel("Startup page:"))
-        self.default_tab_selector = QComboBox()
-        self.default_tab_selector.setToolTip(
-            "Choose the page selected when this IPTV account is loaded"
-        )
-        self.default_tab_selector.currentTextChanged.connect(
-            self._default_tab_changed
-        )
-        self.content_group_layout.addWidget(self.default_tab_selector)
         self.content_group_layout.addStretch()
 
         self.download_directory = ""
@@ -4568,13 +4584,15 @@ class IPTVPlayerApp(QMainWindow):
 
         # Keep the Settings page in the exact functional order shown to the user.
         self.settings_layout.addWidget(self.account_controls,                0, 0, 1, 2)
+        self.history_sync = HistorySync(self)
         self.settings_layout.addWidget(self.content_group_box,               1, 0, 1, 2)
         self.settings_layout.addWidget(self.download_group_box,              2, 0, 1, 2)
-        self.settings_layout.addWidget(self.window_behavior_group_box,       3, 0, 1, 2)
-        self.settings_layout.addWidget(self.sorting_group_box,               4, 0, 1, 2)
-        self.settings_layout.addWidget(self.player_group_box,                5, 0, 1, 2)
-        self.settings_layout.addWidget(self.advanced_settings_group_box,     6, 0, 1, 2)
-        self.settings_layout.addWidget(self.updates_group_box,               7, 0, 1, 2)
+        self.settings_layout.addWidget(self.history_sync.group_box,          3, 0, 1, 2)
+        self.settings_layout.addWidget(self.window_behavior_group_box,       4, 0, 1, 2)
+        self.settings_layout.addWidget(self.sorting_group_box,               5, 0, 1, 2)
+        self.settings_layout.addWidget(self.player_group_box,                6, 0, 1, 2)
+        self.settings_layout.addWidget(self.advanced_settings_group_box,     7, 0, 1, 2)
+        self.settings_layout.addWidget(self.updates_group_box,               8, 0, 1, 2)
 
     def load_default_content(self):
         # Content visibility belongs to an IPTV account. Until an account becomes
@@ -4592,7 +4610,6 @@ class IPTVPlayerApp(QMainWindow):
             checkbox.setChecked(self.content_enabled[stream_type])
             checkbox.blockSignals(False)
         self._sync_tab_visibility_checkboxes()
-        self._refresh_default_tab_options()
 
     def _load_account_content_preferences(self):
         """Load enabled content types belonging only to the active account."""
@@ -4619,14 +4636,7 @@ class IPTVPlayerApp(QMainWindow):
             stream_type: bool(saved.get(stream_type, True))
             for stream_type in CONTENT_TYPES
         }
-        was_restoring = self._restoring_tab_preferences
-        self._restoring_tab_preferences = True
-        try:
-            # Qt may switch the active tab while hiding it. Do not save this
-            # transitional selection as the new account's last selected tab.
-            self._apply_content_visibility()
-        finally:
-            self._restoring_tab_preferences = was_restoring
+        self._apply_content_visibility()
         for stream_type, checkbox in getattr(self, 'content_checkboxes', {}).items():
             checkbox.blockSignals(True)
             checkbox.setChecked(self.content_enabled[stream_type])
@@ -4679,7 +4689,6 @@ class IPTVPlayerApp(QMainWindow):
                 )
             except OSError as error:
                 logging.warning('Could not save tab visibility: %s', error)
-        self._refresh_default_tab_options(persist_if_changed=True)
         self._update_account_info_timer()
 
     def clear_active_history(self):
@@ -5076,7 +5085,6 @@ class IPTVPlayerApp(QMainWindow):
         except OSError as e:
             print(f"Could not write user data file: {e}")
 
-        self._refresh_default_tab_options(persist_if_changed=True)
 
         # A newly visible tab needs provider data immediately. Reload every enabled
         # type as one consistent snapshot; the worker still skips disabled endpoints.
@@ -5388,14 +5396,6 @@ class IPTVPlayerApp(QMainWindow):
         if self.tab_widget.widget(index) is getattr(self, "browse_tab", None):
             if hasattr(self, "browse_catalog"):
                 self._refresh_browse_catalog()
-        if (
-            not self._restoring_tab_preferences
-            and self.default_tab_key == LAST_SELECTED_TAB
-        ):
-            selected_tab = self.tab_widget.tabText(index)
-            if selected_tab in DEFAULT_TAB_ORDER:
-                self.last_selected_tab_key = selected_tab
-                self._save_account_tab_preferences(selected_tab)
         if hasattr(self, 'category_search_bars'):
             stream_type = self.tab_widget.tabText(index)
             if stream_type in ('LIVE', 'Movies', 'Series'):
@@ -7117,7 +7117,14 @@ class IPTVPlayerApp(QMainWindow):
                     self.current_series_entry.get("category_id", "")
                 ),
                 "season": str(data.get("season", self.current_series_season or "")),
+                "episode": str(data.get("episode_num", "") or ""),
             })
+            seasons = self.currently_loaded_streams.get("Seasons")
+            if isinstance(seasons, dict):
+                ids = [str(episode.get("id")) for season in ordered_season_keys(seasons)
+                       for episode in seasons[season]]
+                if str(stream_id) in ids:
+                    metadata["finale"] = str(stream_id) == ids[-1]
         return metadata
 
     def _record_history_access(self, entry):
@@ -7184,7 +7191,7 @@ class IPTVPlayerApp(QMainWindow):
         minutes, seconds = divmod(seconds, 60)
         return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
-    def play_item(self, url, title="", history_entry=None):
+    def play_item(self, url, title="", history_entry=None, resume=False):
         # Drain progress sent by the reusable player before deciding whether the
         # selected media has a resumable position.
         self._process_embedded_player_events()
@@ -7216,7 +7223,9 @@ class IPTVPlayerApp(QMainWindow):
                 # command. The marker is set when the user picks "Embedded VLC" in
                 # Settings (so we don't store a real path that could be invoked by accident).
                 if self.external_player_command == INTERNAL_VLC_COMMAND:
-                    resume_ms = self._choose_resume_position(history_entry or {})
+                    # Continue already states the intent, so it skips the resume prompt.
+                    resume_ms = (resume_position(history_entry or {}) if resume
+                                 else self._choose_resume_position(history_entry or {}))
                     if resume_ms is None:
                         return
                     history_entry = self._record_history_access(history_entry)
@@ -7639,6 +7648,8 @@ class IPTVPlayerApp(QMainWindow):
             if not account_id:
                 continue
             filename = account_history_file(self.history_base_file, account_id)
+            # Sync keeps the newest record, so progress must carry its own time.
+            entry = dict(entry, last_viewed=datetime.now().astimezone().isoformat(timespec="seconds"))
             try:
                 record_history(filename, entry, self.history_size)
                 history_changed = history_changed or (

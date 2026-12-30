@@ -42,9 +42,8 @@ def media_download_target(root, url, title, content_type, stream_id, metadata):
         raise ValueError("HLS playlists cannot be downloaded as media files.")
     if not re.fullmatch(r"[a-z0-9]{1,8}", extension):
         extension = "mp4"
-    server = f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}"
     if content_type == "Movies":
-        folder, kind = os.path.join(root, "Movies"), "movie"
+        folder = os.path.join(root, "Movies")
     elif content_type == "Series":
         series_title = str(metadata.get("series_title") or "").strip()
         season_value = metadata.get("season")
@@ -57,11 +56,11 @@ def media_download_target(root, url, title, content_type, stream_id, metadata):
         name = clean(series_title)
         if re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", name):
             name = "_" + name
-        folder, kind = os.path.join(root, "Series", name), "series"
+        folder = os.path.join(root, "Series", name)
         title = f"S{season} E{episode} - {title}"
     else:
         raise ValueError("Only movies and series episodes can be downloaded.")
-    return folder, download_name(title, kind, stream_id, server, extension)
+    return folder, download_name(title, extension)
 
 
 def _finish_partial(partial, destination):

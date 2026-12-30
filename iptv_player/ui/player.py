@@ -53,6 +53,7 @@ from iptv_player.config import write_config_file
 from iptv_player.constants import DEFAULT_RESUME_BEHAVIOR, RESUME_BEHAVIORS
 from iptv_player.storage.history import resume_position
 from iptv_player.ui.info_panel_layout import information_panel_size
+from iptv_player.ui.player_gestures import DEFAULT_BRIGHTNESS, VideoDragGestures
 from iptv_player.programme_info import programme_html, EpgRefreshState
 from iptv_player.stream_info import collect_stream_information
 from iptv_player.ui.live_reconnect import (
@@ -343,6 +344,14 @@ class EmbeddedPlayerWindow(QMainWindow):
         top_lay.setContentsMargins(10, 4, 10, 4)
         top_lay.addWidget(self.btn_sidebar)
         top_lay.addWidget(self.title_label, 1)
+        self.offline_badge = QLabel("✓ Offline")
+        self.offline_badge.setObjectName("offlineBadge")
+        self.offline_badge.setStyleSheet(
+            "background: #2E7D32; color: white; font-weight: bold; padding: 3px 10px;")
+        self.offline_badge.setToolTip("Playing the downloaded file, not the online stream")
+        self.offline_badge.hide()
+        top_lay.addWidget(self.offline_badge)
+        self._gestures = VideoDragGestures(self)
 
         # ---------- Bottom overlay (seek + buttons + volume) ----------
         self.overlay = QWidget(self)
@@ -689,6 +698,18 @@ class EmbeddedPlayerWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Plus),  self, activated=lambda: self._adjust_rate(self._speed_step))
         QShortcut(QKeySequence(Qt.Key_L),     self, activated=self.toggle_sidebar)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._exit_fullscreen_if_needed)
+        # Media keys, as on the Android TV remote. Keyboards with a single
+        # play/pause key may report it as MediaPlay.
+        for key, action in (
+                (Qt.Key_MediaTogglePlayPause, self.toggle_play_pause),
+                (Qt.Key_MediaPlay, self.toggle_play_pause),
+                (Qt.Key_MediaPause, lambda: self.player.is_playing() and self._pause_playback()),
+                (Qt.Key_MediaStop, self.close),
+                (Qt.Key_MediaNext, self.next),
+                (Qt.Key_MediaPrevious, self.previous),
+                (Qt.Key_AudioForward, lambda: self.seek_by(self._seek_step_ms)),
+                (Qt.Key_AudioRewind, lambda: self.seek_by(-self._seek_step_ms))):
+            QShortcut(QKeySequence(key), self, activated=action)
 
         self.set_control_steps(
             seek_step_seconds, volume_step_percent, speed_step
@@ -1086,6 +1107,8 @@ class EmbeddedPlayerWindow(QMainWindow):
         # Keep the native title concise; the complete media title is shown below it.
         self.setWindowTitle("Internal Player")
         self.title_label.setText(title)
+        # Downloaded items are played from their file path; streams are URLs.
+        self.offline_badge.setVisible(path.isfile(url))
 
         media = self.instance.media_new(url)
         if self._user_agent:
@@ -1130,6 +1153,8 @@ class EmbeddedPlayerWindow(QMainWindow):
             self.hide()
         self._bind_video_output()
         self.player.play()
+        if self._gestures.brightness != DEFAULT_BRIGHTNESS:
+            self._gestures.apply_brightness()
         if not self._deferred_present and not was_visible:
             self._present_player(keep_above_main)
         self._last_progress_report = 0.0
@@ -2712,6 +2737,12 @@ class EmbeddedPlayerWindow(QMainWindow):
         # fullscreen) when the user clicked on a control button or a playlist row.
         on_controls = self._obj_is_on_controls(obj)
 
+        if et in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease):
+            on_video = (et == QEvent.MouseButtonPress and not on_controls
+                        and self._event_is_over_widget(event, self.video_frame))
+            if self._gestures.handle(event, on_video):
+                return True
+
         if et == QEvent.MouseButtonPress and not on_controls:
             try:
                 btn = event.button()
@@ -2796,6 +2827,7 @@ class EmbeddedPlayerWindow(QMainWindow):
             self._save_playback_rate_pref()
             self._save_window_geometry()
             self.player.stop()
+            self._gestures.reset()
         except Exception:
             pass
         super().closeEvent(event)

@@ -20,6 +20,7 @@ _TEXT = QColor("#ffffff")
 _ACCENT = QColor("#e50914")
 _MARGIN = 20
 _CARD_GAP = 10
+_CONTINUE = "\x00continue"
 
 
 class _CategoryCanvas(QAbstractScrollArea):
@@ -28,6 +29,7 @@ class _CategoryCanvas(QAbstractScrollArea):
     entry_selected = pyqtSignal(str, object)
     category_selected = pyqtSignal(str, str)
     entries_download_requested = pyqtSignal(str, object, str)
+    continue_removal_requested = pyqtSignal(object)
 
     def __init__(self, artwork_cache, parent=None):
         super().__init__(parent)
@@ -240,6 +242,14 @@ class _CategoryCanvas(QAbstractScrollArea):
             return
         kind, row_index, index = hit
         row = self._rows[row_index]
+        if row["key"][1] == _CONTINUE:
+            if kind != "card":
+                return
+            menu = QMenu(self)
+            action = menu.addAction("Remove from Continue Watching")
+            if menu.exec_(event.globalPos()) is action:
+                self.continue_removal_requested.emit(row["items"][index][0])
+            return
         if row["type"] not in ("Movies", "Series"):
             return
         entries = ([row["items"][index][0]] if kind == "card"
@@ -305,10 +315,12 @@ class BrowseCatalog(QWidget):
     entry_selected = pyqtSignal(str, object)
     entries_download_requested = pyqtSignal(str, object, str)
     sorting_changed = pyqtSignal(str)
+    continue_removal_requested = pyqtSignal(object)
 
     def __init__(self, artwork_cache, parent=None):
         super().__init__(parent)
         self._groups = []
+        self._continue = []
         self._kind = "All"
         self._query = ""
         self.setObjectName("browseCatalog")
@@ -379,6 +391,7 @@ class BrowseCatalog(QWidget):
         self.canvas.entry_selected.connect(self.entry_selected)
         self.canvas.category_selected.connect(self._open_category)
         self.canvas.entries_download_requested.connect(self.entries_download_requested)
+        self.canvas.continue_removal_requested.connect(self.continue_removal_requested)
         layout.addWidget(self.canvas, 1)
         self.sort_selector.currentIndexChanged.connect(self._sorting_selected)
         self._search_timer = QTimer(self)
@@ -407,6 +420,28 @@ class BrowseCatalog(QWidget):
                     groups[key]["items"].append((entry, normalize_search_text(str(title))))
         self._groups = [group for group in self._groups if group["items"]]
         self._refresh_categories()
+
+    def set_continue(self, entries):
+        """Show (kind, entry) pairs in Continue Watching rows above the categories."""
+        groups = []
+        for kind in ("Movies", "Series"):
+            items = [(entry, normalize_search_text(str(entry.get("name") or "")))
+                     for item_kind, entry in entries if item_kind == kind]
+            if items:
+                groups.append({"key": (kind, _CONTINUE), "type": kind,
+                               "name": f"Continue Watching · {kind}",
+                               "items": items, "ordered_items": {}})
+
+        def signature(rows):
+            return [[(item[0].get("name"), item[0].get("_continue")) for item in row["items"]]
+                    for row in rows]
+
+        if signature(groups) == signature(self._continue):
+            return
+        position = self.save_position()
+        self._continue = groups
+        self._refresh_categories()
+        self.restore_position(position)
 
     def selected_row_entries(self, kind, entry):
         selected = self.canvas._selected
@@ -462,7 +497,7 @@ class BrowseCatalog(QWidget):
         old_key = self.category.currentData()
         self.category.clear()
         self.category.addItem("All categories", None)
-        for group in self._groups:
+        for group in self._shown_groups():
             if self._kind not in ("All", "Favorites", group["type"]):
                 if not (self._kind == "Live TV" and group["type"] == "LIVE"):
                     continue
@@ -513,6 +548,10 @@ class BrowseCatalog(QWidget):
                 cache[mode] = [indexed[id(entry)] for entry in ordered]
         return cache[mode]
 
+    def _shown_groups(self):
+        """Continue Watching is part of the All view only, as on Android."""
+        return (self._continue if self._kind == "All" else []) + self._groups
+
     def _open_category(self, kind, category_id):
         key = (kind, category_id)
         for index in range(1, self.category.count()):
@@ -523,14 +562,15 @@ class BrowseCatalog(QWidget):
     def _apply_filters(self):
         category = self.category.currentData()
         rows = []
-        for group in self._groups:
+        for group in self._shown_groups():
             if self._kind not in ("All", "Favorites", group["type"]):
                 if not (self._kind == "Live TV" and group["type"] == "LIVE"):
                     continue
             if category is not None and tuple(category) != group["key"]:
                 continue
+            ordered = group["items"] if group["key"][1] == _CONTINUE else self._ordered_items(group)
             items = [
-                item for item in self._ordered_items(group)
+                item for item in ordered
                 if (not self._query or self._query in item[1])
                 and (self._kind != "Favorites" or item[0].get("favorite"))
             ]

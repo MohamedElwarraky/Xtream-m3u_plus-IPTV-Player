@@ -118,6 +118,58 @@ def repair_misclassified_history(filename, live_ids, movie_ids):
     return [item for item in repaired if item is not None]
 
 
+def is_watched(entry):
+    """Return whether playback reached the end of this item."""
+    try:
+        position_ms = int(entry.get("position_ms", 0))
+        duration_ms = int(entry.get("duration_ms", 0))
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return duration_ms > 0 and (
+        duration_ms - position_ms <= 30_000 or position_ms >= duration_ms * 0.95
+    )
+
+
+def continue_entries(entries):
+    """Pick Continue Watching items from newest-first history.
+
+    Movies appear while partly watched. Each series appears once, for the episode
+    watched last, until its final episode is finished.
+    """
+    result = []
+    seen_series = set()
+    for entry in entries:
+        series_id = entry.get("series_id")
+        if entry.get("type") == "Series" and series_id:
+            if series_id in seen_series:
+                continue
+            seen_series.add(series_id)
+            if not (entry.get("finale") and is_watched(entry)):
+                result.append(entry)
+        elif entry.get("type") == "Movies" and resume_position(entry):
+            result.append(entry)
+    return result
+
+
+def continue_target(episodes, entries):
+    """Choose what a series' Continue button plays.
+
+    ``episodes`` are (season, episode) pairs in viewing order and ``entries`` are
+    newest-first history. Return (index of the episode watched last, index to
+    play); the second is None after the finale, and both are None if unwatched.
+    """
+    positions = {f"Series:{episode.get('id')}": index
+                 for index, (_season, episode) in enumerate(episodes)}
+    for entry in entries:
+        last = positions.get(entry.get("key"))
+        if last is None:
+            continue
+        if not is_watched(entry):
+            return last, last
+        return last, last + 1 if last + 1 < len(episodes) else None
+    return None, None
+
+
 def resume_position(entry):
     """Return a useful resume position, excluding starts and completed media."""
     try:
@@ -171,6 +223,10 @@ def _normalize_entry(entry):
             "series_category_id": str(entry.get("series_category_id", "") or ""),
             "season": str(entry.get("season", "") or ""),
         })
+        if "finale" in entry:
+            normalized["finale"] = bool(entry["finale"])
+        if entry.get("episode"):
+            normalized["episode"] = str(entry["episode"])
     return normalized
 
 

@@ -60,7 +60,7 @@ class MediaDownloadTests(unittest.TestCase):
             "Example: Movie (2025)", "Movies", "123", {},
         )
         self.assertEqual(os.path.basename(movie_dir), "Movies")
-        self.assertEqual(movie_name, "Example Movie (2025) [movie-123-4ce6a24d].mkv")
+        self.assertEqual(movie_name, "Example Movie (2025).mkv")
         series_dir, episode_name = media_download_target(
             self.directory.name, "http://example.com:8080/series/x/y/456.mp4",
             "Pilot", "Series", "456",
@@ -68,7 +68,7 @@ class MediaDownloadTests(unittest.TestCase):
         )
         self.assertEqual(os.path.basename(series_dir), "_CON")
         self.assertEqual(os.path.basename(os.path.dirname(series_dir)), "Series")
-        self.assertEqual(episode_name, "S1 E2 - Pilot [series-456-4ce6a24d].mp4")
+        self.assertEqual(episode_name, "S1 E2 - Pilot.mp4")
 
     @patch("iptv_player.downloads.requests.get")
     def test_saves_bytes_without_overwriting_and_passes_user_agent(self, get):
@@ -372,6 +372,7 @@ class DownloadQueueStateTests(unittest.TestCase):
             _render_metrics = DownloadsDialog._render_metrics
             _resume_offset = DownloadsDialog._resume_offset
             cancel_selected = DownloadsDialog.cancel_selected
+            list_name = None
 
             def __init__(self):
                 self.jobs = []

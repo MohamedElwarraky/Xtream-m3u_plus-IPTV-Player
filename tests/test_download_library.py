@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from IPTVPlayer import IPTVPlayerApp
 from iptv_player.storage.downloads import (
-    account_download_index_file, load_download_index, local_or_stream,
+    account_download_index_file, claim_download_name, load_download_index, local_or_stream,
     prefer_local_playlist, remember_download, scan_download_folder,
 )
 
@@ -46,6 +46,76 @@ class DownloadLibraryTests(unittest.TestCase):
             scan = scan_download_folder(directory)
             self.assertIsNone(scan["tagged"]["movie-1-4ce6a24d"])
             self.assertNotIn("series-2-4ce6a24d", scan["tagged"])
+
+    def test_old_files_lose_the_id_and_stay_recognised(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            movies = root / "Movies"
+            movies.mkdir()
+            names = str(root / "streamnator-0a.json")
+            (movies / "Film [movie-1-4ce6a24d].mkv").write_bytes(b"one")
+            (movies / "Film [movie-2-4ce6a24d].mkv").write_bytes(b"two")
+            (movies / "Half [movie-3-4ce6a24d].mp4.part").write_bytes(b"part")
+            scan_download_folder(directory, names)
+            self.assertEqual(
+                sorted(path.name for path in movies.iterdir()),
+                ["Film (2).mkv", "Film.mkv", "Half.mp4.part"],
+            )
+            scan = scan_download_folder(directory, names)
+            for stream_id, content in (("1", b"one"), ("2", b"two")):
+                found = local_or_stream(
+                    {}, {"type": "Movies", "stream_id": stream_id, "title": "Film"},
+                    "http://example.com:8080/a", scan,
+                )
+                self.assertEqual(Path(found).read_bytes(), content)
+            self.assertEqual(claim_download_name(
+                names, directory, str(movies), "Half.mp4", "movie-3-4ce6a24d"), "Half.mp4")
+
+    def test_same_title_gets_a_number_and_unrecorded_episodes_match_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            season = root / "Series" / "Show"
+            season.mkdir(parents=True)
+            names = str(root / "streamnator-0a.json")
+
+            def claim(tag):
+                return claim_download_name(names, directory, str(season), "S1 E2 - Pilot.mp4", tag)
+
+            self.assertEqual(claim("series-5-a"), "S1 E2 - Pilot.mp4")
+            (season / "S1 E2 - Pilot.mp4.part").write_bytes(b"part")
+            self.assertEqual(claim("series-6-a"), "S1 E2 - Pilot (2).mp4")
+            self.assertEqual(claim("series-5-a"), "S1 E2 - Pilot.mp4")
+
+            (season / "S1 E3 - Next.mp4").write_bytes(b"copied")
+            entry = {"type": "Series", "stream_id": "9", "title": "Next",
+                     "series_title": "Show", "season": "1"}
+            stream = "http://example.com/a"
+            scan = scan_download_folder(directory, names)
+            self.assertEqual(local_or_stream({}, entry, stream, scan),
+                             str(season / "S1 E3 - Next.mp4"))
+            entry["season"] = "2"
+            self.assertEqual(local_or_stream({}, entry, stream, scan), stream)
+
+    def test_reads_lists_copied_from_other_devices_without_changing_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            movies = root / "Movies"
+            movies.mkdir()
+            (movies / "Film.mkv").write_bytes(b"phone")
+            phone = root / "streamnator-ab12.json"
+            phone.write_text(json.dumps({"items": {"movie-7-4ce6a24d": "Movies/Film.mkv"}}))
+            (root / "streamnator-ff.json").write_text("half copied")
+            own = str(root / "streamnator-cd34.json")
+            entry = {"type": "Movies", "stream_id": "7", "title": "Renamed by provider"}
+            scan = scan_download_folder(directory, own)
+            self.assertEqual(local_or_stream({}, entry, "http://example.com:8080/a", scan),
+                             str(movies / "Film.mkv"))
+            self.assertEqual(claim_download_name(
+                own, directory, str(movies), "Film.mkv", "movie-7-4ce6a24d"), "Film.mkv")
+            self.assertEqual(claim_download_name(
+                own, directory, str(movies), "Film.mkv", "movie-8-4ce6a24d"), "Film (2).mkv")
+            self.assertEqual(json.loads(phone.read_text())["items"],
+                             {"movie-7-4ce6a24d": "Movies/Film.mkv"})
 
     def test_completed_downloads_are_scoped_by_account_and_type(self):
         with tempfile.TemporaryDirectory() as directory:

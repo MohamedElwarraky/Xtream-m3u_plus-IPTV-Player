@@ -17,7 +17,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 
 - **Windows, macOS, and Linux support**
 - **Xtream account support:** Sign in manually or extract credentials from an Xtream M3U Plus `get.php` URL.
-- **Independent account profiles:** Keep favorites, hidden categories, content choices, EPG offsets, startup page, and cached catalogs separate for each provider.
+- **Independent account profiles:** Keep favorites, hidden categories, content choices, EPG offsets, and cached catalogs separate for each provider.
 - **Live TV, Movies, and Series:** Browse large categorized catalogs with search, per-list sorting, item counts, multi-selection, detailed information, and customizable favorite order.
 - **EPG:** View program schedules and expandable descriptions with an account-specific time offset.
 - **History and playback resume:** Return directly to recently played content, resume supported media, and automatically remove unavailable entries.
@@ -26,7 +26,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 - **TMDB metadata:** Optionally fill missing Movie and Series details, posters, and trailers with a personal API Read Access Token.
 - **Link and M3U export:** Export individual items, multiple selections, or categories as copied URLs, readable text files, or M3U playlists, with safeguards for large provider requests.
 - **Media downloads:** Queue individual movies and series episodes for download, with progress and cancellation.
-- **Personalized interface:** Choose the startup page, resize columns, and use Light, Dark, or System themes.
+- **Personalized interface:** Resize columns and use Light, Dark, or System themes.
 - **Update notifications:** Check manually or automatically for stable releases; beta builds can also follow newer beta versions.
 - **Cross-platform build scripts:** Create Windows, macOS, and Linux packages from isolated local Python environments.
 
@@ -85,9 +85,7 @@ The main **Browse** screen uses the StreamNator header and Android-sized cards
 in horizontal rows for provider categories.
 Use the menu at the top right to open **Watch history**, **Account info**,
 **Downloads**, **Catalog tools**, or **Settings**. On other pages, use
-**Browse** at the top to return. The startup page can be chosen under
-**Settings → Content**, including an option to restore the last selected page;
-existing account preferences are preserved.
+**Browse** at the top to return. The app opens on Browse at startup.
 
 Open **Catalog tools** from the menu to reach the existing Live, Movies, or
 Series three-column view:
@@ -119,6 +117,12 @@ select an episode to play it; right-click an episode to download it. Select a
 Live TV card to play the channel. Right-click a movie or series card,
 or its row heading, to download the selection or the shown row. Hidden provider
 categories remain hidden.
+
+**Continue Watching** rows appear at the top of the All view. A series has one
+card, for the episode opened last; clicking it opens the episode list on that
+episode, where **▶ Continue** resumes it (or plays the next episode if it was
+finished) and any other episode can still be chosen. A series leaves the row once
+its final episode is finished. Right-click a card to remove it.
 
 ### Custom categories
 
@@ -234,6 +238,11 @@ version already implements every feature:
   use the provider URL. Existing indexed files continue working after changing
   the download folder. Scan for matching Android-tagged files and untagged
   movies in the chosen folder. The desktop queue does not resume after exit.
+- **Offline marker:** Show **✓ Offline** in the player only while the
+  downloaded file is playing.
+- **Player gestures and remote keys:** Sideways swipes seek; vertical swipes
+  change volume (right half) and brightness (left half). Media keys control
+  playback, and Left and Right skip 10 seconds.
 
 ## History tab
 
@@ -261,6 +270,15 @@ Right-click a series row and choose **Remove series from History** to remove all
 History entries can be removed individually or in groups. Use **Ctrl** on Windows and Linux or **Command (⌘)** on macOS to select individual entries, and **Shift** to select a range. Right-click the selection and choose **Remove from History**. A confirmation is required before the selected entries are deleted.
 
 ![Removing selected entries from History](screenshots/history-context-menu.png)
+
+### Sync between devices
+
+History, resume positions and favorites can be shared between PC, Android phones and Android TV through a free [Koofr](https://koofr.eu) account (or another HTTPS WebDAV folder):
+
+1. Create the Koofr account and, in its web app, generate an **app password**.
+2. On each device open **Settings > Sync history and favorites**, enter the email and app password, and choose **Save & sync now**.
+
+Removing or clearing history, and removing a favorite, applies to every synced device; downloaded files are not touched. Every device keeps a full copy, so a lost server folder is restored on the next sync. Stream addresses and provider logins are not uploaded. The PC app stores the app password unencrypted in `sync.json` in its data folder; you can revoke it in Koofr at any time.
 
 ## Info tab
 
@@ -324,10 +342,8 @@ items or playback positions, and does not disable playback resume. These choices
 are saved per IPTV account, alongside the content options. All five options appear
 in this order: **LIVE**, **Movies**, **Series**, **History**, **Info**.
 
-The **Startup page** setting selects the page opened for each IPTV account. Choose **Last selected tab** to restore the most recently used page for that account.
-
-Only visible pages can be selected as the default. If the chosen page is hidden,
-the application falls back to a visible page. **Settings** always remains available.
+If all content types are hidden, Browse is unavailable and startup falls back to
+another visible page. **Settings** always remains available.
 
 ### Window behavior
 
@@ -462,6 +478,8 @@ The **Information** button displays technical details reported by VLC for the cu
 - Use the mouse wheel over the video or playback controls to seek; use it over the volume control to adjust the volume.
 - Use the mouse wheel over the playback-speed controls (`−  1.00x  +`) to decrease or increase the speed by the configured step.
 - During Live TV playback, **LIVE** is displayed instead of a playback position.
+- While a downloaded file is playing, the top bar shows a green **✓ Offline** badge. Online streams have no badge.
+- Drag on the video with the left button: sideways seeks (the whole width is 2 minutes; not for Live TV), up or down on the right half changes the volume, and up or down on the left half changes the picture brightness (0–200%, reset when the player is closed).
 - Minimizing the player automatically pauses playback; restoring the window resumes it.
 - Movies and episodes resume normally after a pause, including when the player was minimized. If VLC reports an error or the stream ends before the known end of the video, the player shows **Reconnecting…**, reopens the same stream and restores the last playback position without a Resume/Restart dialog. A normal ending and the configured early-next-episode threshold retain their usual behaviour. Recovery is limited to 30 seconds; a repeated interruption before 30 seconds of playback progress displays **Stream interrupted. Press Play to retry.** instead of advancing. When the duration is unavailable, an end cannot be classified reliably: the player stays on the current item and offers a manual retry.
 
@@ -470,6 +488,7 @@ The **Information** button displays technical details reported by VLC for the cu
 - **Page Up / Page Down:** previous / next item
 - **Left / Right Arrow:** seek backward / forward
 - **Space:** play / pause
+- **Media keys:** play/pause, stop (closes the player), rewind, fast forward, previous and next
 - **+ / -:** increase / decrease playback speed
 - **Mouse wheel over the video or playback controls:** seek backward / forward
 - **Mouse wheel over the volume control:** increase / decrease volume
@@ -493,7 +512,7 @@ Version 3 reorganizes the application into clearer, reusable components and adds
 |---|---|
 | **Refactored and tested codebase** | The interface, provider access, configuration, storage, caching, themes, playback, and startup logic now use dedicated components. Automated tests cover the main workflows and bug fixes. |
 | **Safer configuration and diagnostics** | Settings are written atomically and upgraded through configuration migrations. Network controls, privacy-conscious logging, clearer VLC installation diagnostics, and isolated build environments make the application easier to maintain and troubleshoot. |
-| **Better multi-account support** | Each account keeps its catalogs, favorites, hidden categories, content tabs, EPG offset, tab order, startup tab, and last selected tab independently. The account selector provides quick switching without losing the current functional tab. |
+| **Better multi-account support** | Each account keeps its catalogs, favorites, hidden categories, content tabs, EPG offset, and tab order independently. The account selector provides quick switching without losing the current functional tab. |
 | **Improved catalogs and navigation** | Live, Movies, and Series share consistent searching, per-list sorting, category counts, multi-selection, and stale-selection cleanup. Favorites can use a custom drag-and-drop order, and provider caching reduces repeated catalog downloads. |
 | **Richer information panels** | Movie and Series descriptions use the available space more effectively, Live EPG descriptions are easier to read, and optional TMDB enrichment can fill metadata, posters, and trailers missing from the provider. |
 | **Link and M3U export** | Context menus can export Live channels, Movies, Series, Seasons, Episodes, multiple selections, or categories as copied URLs, readable text files, or M3U playlists. Safety limits protect against excessive provider requests. |

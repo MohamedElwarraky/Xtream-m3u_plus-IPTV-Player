@@ -112,6 +112,10 @@ Write "Not provided by the server" when actors or the description are empty.
 
 Download offers the selected season or all seasons, and shows the number of files before starting.
 
+Continue Watching keeps one card per series, for the episode opened last. It opens this window on that
+season and episode, with a **▶ Continue S1 E3** button above the list. A finished episode makes the button
+play the next one; a finished finale hides the button and removes the series from Continue Watching.
+
 ### Player
 
 - Controls hide after 4 seconds: back, title, seek bar, times, favorite, previous, -10 s, play/pause, +10 s, next, list.
@@ -159,18 +163,18 @@ never switch silently.
         Example Movie (2025) [movie-123-4ce6a24d].mkv
     Series\
         Example\
-            S1 E1 - First [series-455-4ce6a24d].mp4
-            S1 E2 - Pilot [series-456-4ce6a24d].mp4
-            S1 E3 - Second [series-457-4ce6a24d].mp4.part      <- unfinished
+            S1 E1 - First.mp4
+            S1 E2 - Pilot.mp4
+            S1 E3 - Second.mp4.part      <- unfinished
 ```
 
 - Movies always go in `Movies`. All seasons of a series go in one `Series\<series name>` folder.
 - Episode title for the file name: `S<season> E<episode> - <episode title>`.
 - Clean the series name with `clean()` below before using it as a folder.
-- The tag in brackets identifies the file. Keep it exactly, or Android and PC will not recognise each other's files.
+- File names carry no ID. If another item already has the name, add ` (2)`, ` (3)`, ... before the extension.
 - On Windows, prefix reserved names such as `CON` with `_`, and handle paths over 260 characters.
 
-This naming code was checked against a real file downloaded by the Android app. Use it unchanged:
+Use this naming code in both apps:
 
 ```python
 import re
@@ -190,18 +194,23 @@ def clean(name):
     return re.sub(r"\s+", " ", name)[:80].strip(" .") or "Untitled"
 
 
-def download_name(title, kind, stream_id, server_url, extension):
-    server = urlsplit(server_url).netloc.lower()
-    return f"{clean(title)} [{kind}-{stream_id}-{java_hash(server)}].{extension}"
+def download_tag(kind, stream_id, server_url):
+    server = urlsplit(server_url).netloc.rsplit("@", 1)[-1].lower()
+    return f"{kind}-{stream_id}-{java_hash(server)}"
+
+
+def download_name(title, extension):
+    return f"{clean(title)}.{extension}"
 ```
 
 Add these as tests:
 
 | Input | Expected |
 |---|---|
-| `Example: Movie (2025)`, `movie`, `123`, `http://example.com:8080`, `mkv` | `Example Movie (2025) [movie-123-4ce6a24d].mkv` |
-| `S1 E2 - Pilot`, `series`, `456`, `http://example.com:8080`, `mp4` | `S1 E2 - Pilot [series-456-4ce6a24d].mp4` |
+| name: `Example: Movie (2025)`, `mkv` | `Example Movie (2025).mkv` |
+| tag: `movie`, `123`, `http://example.com:8080` | `movie-123-4ce6a24d` |
 
+- The tag identifies an item in the list file `streamnator-<8 hex digits>.json` at the top of the download folder (`{"items": {"<tag>": "Movies/Film.mkv"}}`); it is not part of the file name. Each device writes its own list and reads all of them.
 - `kind` is `movie` or `series`. `stream_id` is the movie ID or the **episode** ID, not the series ID.
 - Take the server from the account's stream URL, including its port.
 
@@ -231,8 +240,9 @@ Episode:  {server}/series/{username}/{password}/{episode_id}.{container_extensio
 ## 7. Finding downloaded files
 
 - Scan the chosen folder in the background at startup, after a folder change and after each download, 4 levels deep.
-- Read the ID from the file name with `\[((?:movie|series)-\d+-[0-9a-f]+)\]`. Ignore `.part` files.
-- A movie file without a tag matches if its cleaned file name equals the movie title. Do not guess episodes this way.
+- Look up each item's tag in the list files (see section 5). Ignore `.part` files.
+- A file without a record matches by name: movies by title; episodes by series folder, season and episode title.
+- Rename files that still have `[<tag>]` in their name, and record them.
 - Also keep using the existing per-account download index, so older PC downloads still work.
 - When playing, use the local file first. If it is missing or damaged, play the stream from the same position.
 - The stream and its local file share one watch position.

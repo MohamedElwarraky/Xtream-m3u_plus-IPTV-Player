@@ -10,6 +10,7 @@ from PyQt5.QtGui import QPalette
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QListView, QAbstractItemView, QMessageBox
 
+from iptv_player.storage.history import continue_entries, continue_target, record_history
 from iptv_player.ui.browse_catalog import BrowseCatalog
 from iptv_player.ui.browse_details import BrowseDetailsDialog, _progress_text
 from iptv_player.ui.poster_catalog import PosterCache
@@ -298,6 +299,99 @@ class BrowseCatalogTests(unittest.TestCase):
                 dialog.episode_download_requested.emit({"id": 31, "title": "Pilot"}, "1")
             self.assertEqual(download.call_args.args[0], "episode")
             self.assertEqual(download.call_args.args[2]["_download_series_title"], "Show")
+
+            # The Series list follows the episode being watched; the dialog still works.
+            window.streaming_list_widgets["Series"].clear()
+            window.series_navigation_level = 2
+            window.current_series_entry = entry
+            with patch.object(window, "_export_download_links") as download, \
+                 patch.object(window, "favorite_button_pressed") as favorite, \
+                 patch.object(window, "_refresh_browse_catalog"):
+                dialog.episode_download_requested.emit({"id": 31, "title": "Pilot"}, "1")
+                dialog.favorite.click()
+            self.assertEqual(download.call_args.args[0], "episode")
+            favorite.assert_called_once()
+            window.active_account_id = "other-account"
+            with patch.object(window, "_export_download_links") as download:
+                dialog.episode_download_requested.emit({"id": 31, "title": "Pilot"}, "1")
+            download.assert_not_called()
+
+    def test_continue_watching_keeps_one_card_per_series_and_targets_next_episode(self):
+        def seen(key, position, series_id="", finale=False):
+            return {"key": key, "type": "Series" if series_id else "Movies",
+                    "series_id": series_id, "finale": finale,
+                    "position_ms": position, "duration_ms": 600000}
+
+        history = [
+            seen("Series:12", 0, "a"), seen("Series:11", 100000, "a"),
+            seen("Series:22", 600000, "done", finale=True), seen("Series:21", 100000, "done"),
+            seen("Movies:1", 600000), seen("Movies:2", 100000),
+        ]
+        self.assertEqual([item["key"] for item in continue_entries(history)],
+                         ["Series:12", "Movies:2"])
+
+        episodes = [("1", {"id": 21}), ("2", {"id": 22})]
+        self.assertEqual(continue_target(episodes, [seen("Series:21", 100000, "done")]), (0, 0))
+        self.assertEqual(continue_target(episodes, [seen("Series:21", 600000, "done")]), (0, 1))
+        self.assertEqual(continue_target(episodes, history), (1, None))
+        self.assertEqual(continue_target(episodes, []), (None, None))
+
+    def test_continue_card_opens_episode_list_and_resumes_the_series(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"), \
+             patch.object(IPTVPlayerApp, "fetch_series_info"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            window.history_file = os.path.join(directory, "history.json")
+            record_history(window.history_file, {
+                "key": "Series:32", "type": "Series", "stream_id": "32",
+                "title": "Show - S02E01", "series_id": "3", "season": "2",
+                "position_ms": 100000, "duration_ms": 600000,
+            }, 50)
+            entry = {"series_id": 3, "category_id": "3", "name": "Show",
+                     "stream_type": "series"}
+            window.process_data({}, {"LIVE": [], "Movies": [], "Series": [
+                {"category_id": "3", "category_name": "Shows"}]},
+                {"LIVE": [], "Movies": [], "Series": [entry]})
+            row = window.browse_catalog.canvas._rows[0]
+            self.assertEqual(row["name"], "Continue Watching · Series")
+            card = row["items"][0][0]
+            self.assertEqual(card["name"], "S2 E1 - Show")
+
+            window._open_browse_entry("Series", card)
+            dialog = window._browse_details
+            dialog.show_series({}, {
+                "1": [{"id": 31, "title": "Pilot", "episode_num": 1}],
+                "2": [{"id": 32, "title": "Return", "episode_num": 1},
+                      {"id": 33, "title": "End", "episode_num": 2}],
+            })
+            self.assertEqual(dialog.season.currentData(), "2")
+            self.assertEqual(dialog.episodes.currentItem().text(), "Return")
+            self.assertEqual(dialog.continue_button.text(), "▶ Continue S2 E1")
+
+            queued = []
+            with patch.object(window, "_episode_download_url",
+                              side_effect=lambda e: f"local-{e['id']}"), \
+                 patch.object(window, "play_item",
+                              side_effect=lambda url, title, history, resume=False: queued.append(
+                                  (url, history, resume,
+                                   window._collect_visible_playlist(url, history)))):
+                dialog.continue_button.click()
+            url, history, resume, (playlist, index, _title) = queued[0]
+            self.assertEqual((url, resume, index), ("local-32", True, 1))
+            self.assertEqual([item["name"] for item in playlist], ["Pilot", "Return", "End"])
+            self.assertEqual([item["history"]["finale"] for item in playlist],
+                             [False, False, True])
+
+            window._remove_continue_watching(card)
+            self.assertNotIn("Continue", window.browse_catalog.canvas._rows[0]["name"])
+            self.assertTrue(dialog.continue_button.isHidden())
 
     def test_details_progress_handles_completed_and_unknown_duration(self):
         self.assertEqual(_progress_text({"position_ms": 95000, "duration_ms": 100000}),

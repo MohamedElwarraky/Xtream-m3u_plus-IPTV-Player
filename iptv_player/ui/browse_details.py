@@ -1,6 +1,6 @@
 """Android-style details for titles opened from Browse."""
 
-from PyQt5.QtCore import QRect, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter
 from PyQt5.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
 )
 
 from iptv_player.programme_info import metadata_value
+from iptv_player.storage.history import continue_target
 from iptv_player.ui.poster_catalog import poster_url
 from iptv_player.utils.sorting import ordered_season_keys
 
@@ -100,6 +101,7 @@ class BrowseDetailsDialog(QDialog):
     favorite_requested = pyqtSignal()
     download_requested = pyqtSignal(object)
     episode_download_requested = pyqtSignal(object, object)
+    continue_requested = pyqtSignal(object, object)
 
     def __init__(self, kind, entry, artwork, history=(), dark=True, parent=None):
         super().__init__(parent)
@@ -108,7 +110,8 @@ class BrowseDetailsDialog(QDialog):
         self._artwork = artwork
         self._artwork_url = poster_url(entry)
         self._seasons = {}
-        self._history = {item.get("key"): item for item in history}
+        self._history_order = list(history)
+        self._history = {item.get("key"): item for item in self._history_order}
         self._dark = dark
         self.category = ""
         self.setWindowTitle(entry.get("name") or entry.get("title") or kind)
@@ -131,7 +134,19 @@ class BrowseDetailsDialog(QDialog):
         """)
 
         outer = QVBoxLayout(self)
+        if kind == "Series":
+            # Outside the scroll area, so it stays in view while episodes are scrolled.
+            self._continue_target = None
+            self.continue_button = QPushButton()
+            self.continue_button.setStyleSheet("background: #e50914; color: white;")
+            self.continue_button.setAutoDefault(False)
+            self.continue_button.clicked.connect(
+                lambda: self.continue_requested.emit(*self._continue_target)
+            )
+            self.continue_button.hide()
+            outer.addWidget(self.continue_button)
         scroll = QScrollArea()
+        self._scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
         body = QWidget()
@@ -225,11 +240,52 @@ class BrowseDetailsDialog(QDialog):
         self.favorite.setText("✓ My List" if favorite else "+ My List")
 
     def set_history(self, entries):
+        entries = list(entries)
         self._history = {item.get("key"): item for item in entries}
+        self._history_order = entries
         if self.kind == "Movies":
             self.progress.setText(_progress_text(self._history.get(f"Movies:{self.entry.get('stream_id')}", {})))
         elif hasattr(self, "episodes"):
+            self._update_continue()
             self.episodes.viewport().update()
+
+    def all_episodes(self):
+        """Return (season, episode) pairs of the whole series in viewing order."""
+        return [(season, episode) for season in ordered_season_keys(self._seasons)
+                for episode in self._seasons[season]]
+
+    def _update_continue(self):
+        episodes = self.all_episodes()
+        _last, target = continue_target(episodes, self._history_order)
+        if target is None:
+            self._continue_target = None
+            self.continue_button.hide()
+            return
+        season, episode = episodes[target]
+        self._continue_target = (episode, season)
+        number = episode.get("episode_num") or episode.get("episode_number")
+        label = f"S{season} E{number}" if number else str(episode.get("title") or "")
+        self.continue_button.setText(f"▶ Continue {label}")
+        self.continue_button.show()
+
+    def _show_watched(self):
+        """Open the season watched last with that episode selected and in view."""
+        episodes = self.all_episodes()
+        last, target = continue_target(episodes, self._history_order)
+        if last is None:
+            return
+        season, episode = episodes[target if target is not None else last]
+        self.season.setCurrentIndex(self.season.findData(season))
+        self.episodes.setCurrentRow(self._seasons[season].index(episode))
+        QTimer.singleShot(0, self._scroll_to_selected)
+
+    def _scroll_to_selected(self):
+        item = self.episodes.currentItem()
+        if item is None:
+            return
+        self.episodes.scrollToItem(item, QListWidget.PositionAtCenter)
+        self._scroll.ensureWidgetVisible(self.episodes, 0, 0)
+        self.continue_button.setFocus()
 
     def _update_artwork(self):
         image = self._artwork.image(self._artwork_url)
@@ -256,6 +312,8 @@ class BrowseDetailsDialog(QDialog):
             self.season.addItem(f"Season {season} ({len(seasons[season])})", season)
         if not seasons:
             self.description.setText(self.description.text() + "\n\nNo episodes available")
+        self._update_continue()
+        self._show_watched()
 
     def show_error(self):
         self.description.setText("Could not load details. Try again.")

@@ -13,10 +13,11 @@ from PyQt5.QtWidgets import (
     QListWidgetItem, QPushButton, QProgressBar, QVBoxLayout,
 )
 
+from iptv_player.download_links import download_tag
 from iptv_player.downloads import (
     DownloadCancelled, download_media, filesystem_path, media_download_target,
 )
-from iptv_player.storage.downloads import scan_download_folder
+from iptv_player.storage.downloads import claim_download_name, scan_download_folder
 
 
 def _format_size(size):
@@ -46,16 +47,18 @@ class ScanSignals(QObject):
 
 
 class DownloadScanWorker(QRunnable):
-    def __init__(self, directory):
+    def __init__(self, directory, names_file=None, old_names_file=None):
         super().__init__()
         self.directory = directory
+        self.names_file = names_file
+        self.old_names_file = old_names_file
         self.signals = ScanSignals()
 
     @pyqtSlot()
     def run(self):
         try:
-            result = scan_download_folder(self.directory)
-        except OSError:
+            result = scan_download_folder(self.directory, self.names_file, self.old_names_file)
+        except (OSError, ValueError):
             self.signals.finished.emit(self.directory, None, "The download folder could not be scanned.")
         else:
             self.signals.finished.emit(self.directory, result, "")
@@ -99,6 +102,14 @@ class DownloadWorker(QRunnable):
                     self.job["content_type"], self.job["stream_id"], metadata,
                 )
                 os.makedirs(filesystem_path(directory), exist_ok=True)
+                if self.job.get("names_file"):
+                    tag = download_tag(
+                        "movie" if self.job["content_type"] == "Movies" else "series",
+                        self.job["stream_id"], self.job["url"],
+                    )
+                    filename = claim_download_name(
+                        self.job["names_file"], self.job["directory"], directory, filename, tag,
+                    )
                 options["filename"] = filename
             destination = download_media(
                 self.job["url"], self.job["title"], directory,
@@ -148,6 +159,7 @@ class DownloadsDialog(QDialog):
         self.jobs = []
         self.current = None
         self.worker = None
+        self.list_name = None
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Downloads run one at a time."))
@@ -195,6 +207,7 @@ class DownloadsDialog(QDialog):
                 "state": "Queued", "item": item, "written": 0, "total": 0,
                 "account_id": account_id, "content_type": content_type,
                 "stream_id": stream_id,
+                "names_file": os.path.join(directory, self.list_name) if self.list_name else None,
                 "metadata": record[4] if len(record) > 4 else None,
             }
             self.jobs.append(job)

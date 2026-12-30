@@ -39,6 +39,14 @@ def set_favorite(file_path, stream_type, stream_id, enabled):
     if enabled:
         ordered_ids.append(stream_id)
     data[key] = ordered_ids
+    if stream_type != "Series":
+        # LIVE and Movies share stream_ids, so sync needs to know which was meant.
+        typed = set(data.get("typed_ids") or [])
+        if enabled:
+            typed.add(f"{'live' if stream_type == 'LIVE' else 'movie'}:{stream_id}")
+        else:
+            typed -= {f"live:{stream_id}", f"movie:{stream_id}"}
+        data["typed_ids"] = sorted(typed)
     write_json_file(file_path, data)
 
 

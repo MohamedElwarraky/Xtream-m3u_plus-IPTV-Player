@@ -3,6 +3,7 @@ import unittest
 from iptv_player.download_links import (
     download_link_text,
     download_name,
+    download_tag,
     export_restriction,
     flatten_series_episodes,
     m3u_playlist_text,
@@ -13,16 +14,12 @@ from iptv_player.download_links import (
 
 class DownloadLinkTests(unittest.TestCase):
     def test_android_compatible_download_names(self):
+        self.assertEqual(download_name("Example: Movie (2025)", "mkv"), "Example Movie (2025).mkv")
         self.assertEqual(
-            download_name("Example: Movie (2025)", "movie", "123",
-                          "http://example.com:8080", "mkv"),
-            "Example Movie (2025) [movie-123-4ce6a24d].mkv",
+            download_tag("movie", "123", "http://user:pw@Example.com:8080/a"),
+            "movie-123-4ce6a24d",
         )
-        self.assertEqual(
-            download_name("S1 E2 - Pilot", "series", "456",
-                          "http://example.com:8080", "mp4"),
-            "S1 E2 - Pilot [series-456-4ce6a24d].mp4",
-        )
+
     def test_blocks_all_category_exports_until_explicitly_enabled(self):
         restriction, series_count = export_restriction(
             [{"scope": "movie"}],

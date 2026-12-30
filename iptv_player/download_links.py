@@ -17,9 +17,14 @@ def clean(name):
     return re.sub(r"\s+", " ", name)[:80].strip(" .") or "Untitled"
 
 
-def download_name(title, kind, stream_id, server_url, extension):
-    server = urlsplit(server_url).netloc.lower()
-    return f"{clean(title)} [{kind}-{stream_id}-{java_hash(server)}].{extension}"
+def download_tag(kind, stream_id, server_url):
+    """Identify one movie or episode; the same value as the Android app."""
+    server = urlsplit(server_url).netloc.rsplit("@", 1)[-1].lower()
+    return f"{kind}-{stream_id}-{java_hash(server)}"
+
+
+def download_name(title, extension):
+    return f"{clean(title)}.{extension}"
 
 
 def flatten_series_episodes(episodes_by_season):

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PyQt5.QtWidgets import QApplication, QWidget, QTabWidget, QCheckBox, QComboBox
+from PyQt5.QtWidgets import QApplication, QWidget, QTabWidget, QCheckBox
 
 from iptv_player.config.preferences import CONTENT_TYPES, load_content_preferences, remove_content_preferences
 from iptv_player.storage.provider_preferences import load_provider_preferences, save_provider_preferences
@@ -22,11 +22,12 @@ def visibility_methods():
     tree = ast.parse(source.read_text(encoding='utf-8'))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'IPTVPlayerApp')
     names = {'_apply_content_visibility', 'toggle_tab_visibility', '_sync_tab_visibility_checkboxes',
-             '_load_account_content_preferences', '_tab_widgets_by_key', '_available_default_tabs',
-             '_refresh_default_tab_options', '_select_tab_with_history_fallback',
+             '_load_account_content_preferences', '_tab_widgets_by_key',
+             '_select_tab_with_history_fallback', '_apply_tab_order', '_load_account_tab_preferences',
              '_is_info_tab_visible', '_update_account_info_timer', '_record_history_access',
              '_history_with_saved_progress'}
-    namespace = dict(CONTENT_TYPES=CONTENT_TYPES, LAST_SELECTED_TAB='Last selected tab',
+    namespace = dict(CONTENT_TYPES=CONTENT_TYPES,
+                     DEFAULT_TAB_ORDER=('Browse', 'History', 'LIVE', 'Movies', 'Series', 'Info', 'Settings'),
                      load_provider_preferences=load_provider_preferences,
                      save_provider_preferences=save_provider_preferences,
                      load_content_preferences=load_content_preferences,
@@ -61,9 +62,7 @@ class TabVisibilityTests(unittest.TestCase):
         h.tab_visibility = {'History': True, 'Info': True}
         h.content_checkboxes = {key: QCheckBox() for key in CONTENT_TYPES}
         h.tab_visibility_checkboxes = {key: QCheckBox() for key in h.tab_visibility}
-        h.default_tab_selector = QComboBox()
-        h.default_tab_key = 'History'
-        h._restoring_tab_preferences = False
+        h._applying_tab_order = False
         h._save_account_tab_preferences = Mock()
         h.fetch_data_thread = Mock()
         h.account_info_timer = Mock()
@@ -75,30 +74,42 @@ class TabVisibilityTests(unittest.TestCase):
         h.refresh_history_tab = Mock()
         save_provider_preferences(h.provider_preferences_file, {}, {}, h.content_enabled)
 
-    def test_hidden_tabs_leave_settings_and_default_choices_available(self):
+    def test_startup_ignores_saved_page_but_account_switch_keeps_current_page(self):
+        h = self.h
+        for saved_page in ('History', 'Movies', 'Last selected tab'):
+            with self.subTest(saved_page=saved_page):
+                save_provider_preferences(
+                    h.provider_preferences_file, {}, {}, h.content_enabled,
+                    default_tab=saved_page, last_selected_tab='Series',
+                )
+                h.tab_widget.setCurrentWidget(h.history_tab)
+                h._load_account_tab_preferences()
+                self.assertIs(h.tab_widget.currentWidget(), h.browse_tab)
+        h._load_account_tab_preferences('Movies')
+        self.assertIs(h.tab_widget.currentWidget(), h.content_tabs['Movies'])
+
+    def test_hidden_tabs_leave_settings_available(self):
         h = self.h
         h.tab_widget.setCurrentWidget(h.history_tab)
         h.toggle_tab_visibility('History', False)
         h.toggle_tab_visibility('Info', False)
-        self.assertNotIn('History', h._available_default_tabs())
-        self.assertNotIn('Info', h._available_default_tabs())
-        self.assertIn('Settings', h._available_default_tabs())
-        self.assertIn(h.default_tab_key, h._available_default_tabs())
+        self.assertFalse(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.history_tab)))
+        self.assertFalse(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.info_tab)))
+        self.assertTrue(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.settings_tab)))
         self.assertNotEqual(h.tab_widget.currentWidget(), h.history_tab)
         self.assertEqual(h.content_enabled, {key: True for key in CONTENT_TYPES})
         h.fetch_data_thread.assert_not_called()
         h.toggle_tab_visibility('History', True)
-        self.assertIn('History', h._available_default_tabs())
+        self.assertTrue(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.history_tab)))
         h.fetch_data_thread.assert_not_called()
 
-    def test_only_settings_remains_and_hidden_last_tab_falls_back(self):
+    def test_startup_falls_back_when_only_settings_is_visible(self):
         h = self.h
         h.content_enabled = {key: False for key in CONTENT_TYPES}
         h.toggle_tab_visibility('History', False)
         h.toggle_tab_visibility('Info', False)
-        self.assertEqual(h._available_default_tabs(), ['Settings'])
-        self.assertEqual(h.default_tab_key, 'Settings')
-        h._select_tab_with_history_fallback('Info')
+        self.assertFalse(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.browse_tab)))
+        h._load_account_tab_preferences()
         self.assertIs(h.tab_widget.currentWidget(), h.settings_tab)
 
     def test_restores_account_choices_and_other_accounts_default_to_visible(self):
@@ -114,7 +125,7 @@ class TabVisibilityTests(unittest.TestCase):
         h._load_account_content_preferences()
         self.assertEqual(h.tab_visibility, {'History': True, 'Info': True})
         self.assertTrue(h.tab_visibility_checkboxes['History'].isChecked())
-        self.assertIn('History', h._available_default_tabs())
+        self.assertTrue(h.tab_widget.isTabVisible(h.tab_widget.indexOf(h.history_tab)))
 
     def test_hidden_history_still_records_and_preserves_resume_position(self):
         h = self.h
