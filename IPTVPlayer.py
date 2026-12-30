@@ -51,6 +51,7 @@ from iptv_player.bootstrap import (
     set_detailed_logging,
 )
 from iptv_player.constants import (
+    APP_DISPLAY_NAME,
     CURRENT_CONFIG_SCHEMA_VERSION,
     CURRENT_VERSION,
     DEFAULT_ALLOW_ALL_CATEGORY_EXPORTS,
@@ -112,6 +113,8 @@ from iptv_player.ui.theme import (
 )
 from iptv_player.ui.downloads import DownloadScanWorker, DownloadsDialog
 from iptv_player.ui.history_sync import HistorySync
+from iptv_player.storage.parental import ParentalCatalog, ParentalControls, ParentalSettingsError
+from iptv_player.sync import account_key as sync_account_key
 from iptv_player.storage.downloads import (
     account_download_index_file, load_download_index, local_or_stream,
     device_list_name, prefer_local_playlist, remember_download,
@@ -178,7 +181,8 @@ from iptv_player.storage import (
 from iptv_player.provider.cache import account_cache_key
 from iptv_player.provider.client import DEFAULT_USER_AGENT_HEADER
 from iptv_player.provider.credentials import parse_xtream_m3u_url
-from iptv_player.ui.live_epg import LiveEpgController
+from iptv_player.ui.live_epg import BrowseEpgController, LiveEpgController
+from iptv_player.ui.koofr_update import WindowsKoofrUpdater
 from iptv_player.programme_info import ProgrammeInfoService, episode_summary, metadata_value
 from iptv_player.player_process import run_embedded_player_process
 from iptv_player.external_player import (
@@ -265,13 +269,20 @@ class IPTVPlayerApp(QMainWindow):
         # An accepted startup update is handled before the main event loop begins.
         # main() uses this flag to avoid showing the window again after close().
         self._update_exit_requested = False
-        self.setWindowTitle(f"IPTV Player {CURRENT_VERSION}")
+        self.setWindowTitle(f"{APP_DISPLAY_NAME} {CURRENT_VERSION}")
         self.resize(1300, 900)
 
         self.current_user_agent = ""
 
         self.data_directory = writable_data_directory()
         os.makedirs(self.data_directory, exist_ok=True)
+        self.parental_error = ""
+        try:
+            self.parental = ParentalControls(path.join(self.data_directory, "parental.json"))
+        except ParentalSettingsError as error:
+            self.parental = None
+            self.parental_error = str(error)
+        self._parental_catalog = None
         self.user_data_file = path.join(self.data_directory, "userdata.ini")
         self.favorites_base_file = path.join(
             self.data_directory, "provider_favorites.json"
@@ -483,6 +494,12 @@ class IPTVPlayerApp(QMainWindow):
 
         self.init_progress_bar()
 
+        if self.parental_error:
+            QMessageBox.warning(
+                self, "Parental controls unavailable",
+                "Content is locked because parental settings could not be read.",
+            )
+
         self.load_data_at_startup()
 
         self.content_splitters = {}
@@ -569,6 +586,13 @@ class IPTVPlayerApp(QMainWindow):
         self.download_list_name = device_list_name(self.data_directory)
         self.downloads_dialog.list_name = self.download_list_name
         self.downloads_dialog.download_completed.connect(self._remember_download)
+        self.downloads_dialog.refresh_requested.connect(self._start_download_scan)
+        self.downloads_dialog.choose_folder_requested.connect(self._choose_download_directory)
+        self.downloads_dialog.play_requested.connect(self._play_downloaded_file)
+        self.downloads_dialog.configure_persistence(
+            path.join(self.data_directory, "download_queue.json"), self._resolve_saved_download
+        )
+        self.downloads_dialog.exit_ready.connect(lambda: QTimer.singleShot(0, self.close))
         self._scanned_downloads = None
         self._download_scan_worker = None
         self._download_scan_pending = False
@@ -599,6 +623,13 @@ class IPTVPlayerApp(QMainWindow):
 
     def set_active_account(self, name, *, preserve_catalog=False):
         """Store the active account and load its isolated preferences."""
+        target_account = load_account_id(self.user_data_file, str(name or "").strip()) or ""
+        controls = getattr(self, "parental", None)
+        if (target_account != self.active_account_id and controls is not None
+                and controls.enabled and controls.unlocked):
+            self._lock_parental()
+        if target_account != self.active_account_id:
+            self._parental_catalog = None
         previous_tab_key = None
         if self.active_account_name:
             current_widget = self.tab_widget.currentWidget()
@@ -644,7 +675,7 @@ class IPTVPlayerApp(QMainWindow):
             str(account_history_file(self.history_base_file, self.active_account_id))
             if self.active_account_id else ""
         )
-        self.setWindowTitle(f"IPTV Player {CURRENT_VERSION}")
+        self.setWindowTitle(f"{APP_DISPLAY_NAME} {CURRENT_VERSION}")
         self._refresh_account_selectors(self.active_account_name)
         self.epg_offset_minutes = load_account_epg_offset(
             self.user_data_file, self.active_account_name
@@ -699,6 +730,7 @@ class IPTVPlayerApp(QMainWindow):
         )
         self.set_active_account(name, preserve_catalog=preserve_catalog)
         self.login(force_refresh=force_refresh, preserve_catalog=preserve_catalog)
+        self.downloads_dialog.restore_account(self.active_account_id)
         return True
 
     def delete_saved_account(self, name):
@@ -846,7 +878,10 @@ class IPTVPlayerApp(QMainWindow):
         for stream_type in CONTENT_TYPES:
             self._reset_info_panel(stream_type)
         if hasattr(self, 'browse_catalog'):
+            self._browse_epg_controller.reset()
             self.browse_catalog.set_catalog({}, {})
+            self.browse_catalog.set_continue([])
+            self.browse_catalog.set_recent([])
 
     def _init_resource_paths(self):
         """Resolve all packaged image assets from one declarative mapping."""
@@ -1020,12 +1055,17 @@ class IPTVPlayerApp(QMainWindow):
         if downloads_dialog is not None and downloads_dialog.has_active_downloads():
             answer = QMessageBox.question(
                 self, "Downloads in progress",
-                "Cancel all downloads? Close the application once cancellation finishes.",
+                "Pause downloads and close? They will resume when you reopen this account.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer == QMessageBox.Yes:
-                downloads_dialog.cancel_all()
-                downloads_dialog.show()
+                if not downloads_dialog.pause_for_exit():
+                    QMessageBox.warning(
+                        self, "Download queue",
+                        "The queue cannot be saved. Check Downloads or cancel the affected items before closing.",
+                    )
+                if not self._parental_entry_requires(None, None) or self._parental_unlock():
+                    downloads_dialog.show()
             event.ignore()
             return
         self.save_window_layout()
@@ -1453,7 +1493,9 @@ class IPTVPlayerApp(QMainWindow):
         preserve_state = getattr(self, '_history_display_file', None) == self.history_file
         for stream_type, history_list in self.history_widgets.items():
             populate_history_tree(
-                history_list, [entry for entry in entries if entry.get('type') == stream_type],
+                history_list, [entry for entry in entries
+                               if entry.get('type') == stream_type
+                               and not self._parental_entry_requires(stream_type, entry)],
                 self._history_display_time, group_series=stream_type == 'Series',
                 preserve_state=preserve_state,
             )
@@ -1463,6 +1505,9 @@ class IPTVPlayerApp(QMainWindow):
 
     def _refresh_continue_watching(self, history):
         """Show Continue Watching cards for history items the catalog still has."""
+        self.browse_catalog.canvas.set_indicators(
+            history, getattr(self, "_scanned_downloads", None), self.server
+        )
         catalog = {}
         for kind, id_key in (("Movies", "stream_id"), ("Series", "series_id")):
             if self.content_enabled.get(kind):
@@ -1471,6 +1516,8 @@ class IPTVPlayerApp(QMainWindow):
         cards = []
         for item in continue_entries(history):
             kind = item["type"]
+            if self._parental_entry_requires(kind, item):
+                continue
             media_id = item.get("series_id" if kind == "Series" else "stream_id")
             data = catalog.get((kind, str(media_id)))
             if data is None:
@@ -1481,8 +1528,30 @@ class IPTVPlayerApp(QMainWindow):
                 label = (f"S{number[1]} E{number[2]}" if number
                          else f"Season {item.get('season', '')}")
                 name = f"{label} - {name}"
-            cards.append((kind, dict(data, name=name, _continue=item["key"])))
+            cards.append((kind, dict(data, name=name, _indicator_name=data.get("name", ""),
+                                     _continue=item["key"])))
         self.browse_catalog.set_continue(cards)
+        live = {}
+        if self.content_enabled.get("LIVE"):
+            for entry in self._entries_in_visible_categories("LIVE"):
+                identity = entry.get("stream_id")
+                if identity is not None:
+                    live[str(identity)] = entry
+        recent = []
+        seen = set()
+        for item in history:
+            if (item.get("type") != "LIVE"
+                    or item.get("account_id") not in (None, "", self.active_account_id)):
+                continue
+            identity = str(item.get("stream_id") or "")
+            entry = live.get(identity)
+            if not entry or identity in seen or self._parental_entry_requires("LIVE", item):
+                continue
+            seen.add(identity)
+            recent.append(entry)
+            if len(recent) == 20:
+                break
+        self.browse_catalog.set_recent(recent)
 
     def _remove_continue_watching(self, card):
         """Forget a Continue Watching card, including a series' other episodes."""
@@ -1577,6 +1646,8 @@ class IPTVPlayerApp(QMainWindow):
         self._process_embedded_player_events()
         entry = item.data(0, Qt.UserRole) if item is not None else None
         if not isinstance(entry, dict):
+            return
+        if self._parental_entry_requires(entry.get("type"), entry) and not self._parental_unlock():
             return
         if not self._catalog_loaded:
             dialog = QMessageBox(self)
@@ -2097,6 +2168,170 @@ class IPTVPlayerApp(QMainWindow):
         self.active_category_view_key[stream_type] = None
         self._refresh_visible_categories(stream_type)
 
+    def _parental_category_requires(self, stream_type, category):
+        if getattr(self, "parental_error", ""):
+            return True
+        controls = getattr(self, "parental", None)
+        if controls is None:
+            return False
+        account = getattr(self, "active_account_id", "")
+        catalog = getattr(self, "_parental_catalog", None)
+        category = str(category) if category is not None else None
+        return controls.requires_pin(
+            account, stream_type, category,
+            verified=bool(catalog and catalog.contains_category(account, stream_type, category)),
+        )
+
+    def _parental_entry_requires(self, stream_type, entry):
+        if getattr(self, "parental_error", ""):
+            return True
+        controls = getattr(self, "parental", None)
+        if controls is None:
+            return False
+        account = getattr(self, "active_account_id", "")
+        catalog = getattr(self, "_parental_catalog", None)
+        category = catalog.category_for(account, stream_type, entry) if catalog else None
+        return controls.requires_pin(account, stream_type, category, verified=bool(category))
+
+    def _parental_unlock(self):
+        if self.parental_error:
+            QMessageBox.warning(
+                self, "Parental controls unavailable",
+                f"Content is locked because parental settings could not be read.\n\n{self.parental_error}",
+            )
+            return False
+        if not self.parental.enabled or self.parental.unlocked:
+            return True
+        pin, accepted = QInputDialog.getText(
+            self, "Parental controls", "Enter your PIN:", QLineEdit.Password
+        )
+        if not accepted:
+            return False
+        try:
+            unlocked = self.parental.unlock(pin)
+        except ValueError:
+            unlocked = False
+        if not unlocked:
+            QMessageBox.warning(self, "Parental controls", "The PIN is incorrect.")
+            return False
+        QTimer.singleShot(0, self._refresh_parental_views)
+        return True
+
+    def _refresh_parental_views(self):
+        for cache in self.category_view_cache.values():
+            cache.clear()
+        for cache in self.category_item_cache.values():
+            cache.clear()
+        self.series_navigation_level = 0
+        self._series_view_states.clear()
+        for kind in CONTENT_TYPES:
+            self.active_category_view_key[kind] = None
+            self.prev_clicked_category_item[kind] = None
+            self.currently_loaded_streams[kind] = []
+            self.category_search_bars[kind].clear()
+            self.streaming_search_bars[kind].clear()
+            self.streaming_list_widgets[kind].clear()
+            self._reset_info_panel(kind)
+            self._refresh_visible_categories(kind)
+        self._refresh_browse_catalog()
+        self.refresh_history_tab()
+
+    def _lock_parental(self):
+        self.parental.lock()
+        self._download_export_batch = None
+        self._stop_embedded_player_process()
+        dialog = getattr(self, "_browse_details", None)
+        if dialog is not None:
+            dialog.close()
+        self.downloads_dialog.hide()
+        self._refresh_parental_views()
+
+    def _manage_parental_controls(self):
+        if self.parental_error:
+            self._parental_unlock()
+            return
+        controls = self.parental
+        if not controls.enabled:
+            if QMessageBox.question(
+                self, "Set parental PIN",
+                "The PIN is stored on this device. There is no in-app reset if it is forgotten. "
+                "Downloaded files may still be opened by other apps. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+            pin, accepted = QInputDialog.getText(
+                self, "Set parental PIN", "Enter a PIN of 4 to 8 digits:", QLineEdit.Password
+            )
+            if not accepted:
+                return
+            confirm, accepted = QInputDialog.getText(
+                self, "Set parental PIN", "Confirm the PIN:", QLineEdit.Password
+            )
+            if not accepted:
+                return
+            if pin != confirm:
+                QMessageBox.warning(self, "Parental controls", "The PINs do not match.")
+                return
+            try:
+                controls.create_pin(pin)
+            except (OSError, ValueError, ParentalSettingsError) as error:
+                QMessageBox.warning(self, "Parental controls", str(error))
+                return
+
+        actions = ["Lock now" if controls.unlocked else "Unlock",
+                   "Choose protected categories", "Change PIN"]
+        action, accepted = QInputDialog.getItem(
+            self, "Parental controls", "Choose an action:", actions, 0, False
+        )
+        if not accepted:
+            return
+        if action == "Lock now":
+            self._lock_parental()
+            return
+        if not self._parental_unlock() or action == "Unlock":
+            return
+        if action == "Change PIN":
+            old, accepted = QInputDialog.getText(self, "Change PIN", "Current PIN:", QLineEdit.Password)
+            if not accepted:
+                return
+            new, accepted = QInputDialog.getText(self, "Change PIN", "New PIN:", QLineEdit.Password)
+            if not accepted:
+                return
+            confirm, accepted = QInputDialog.getText(self, "Change PIN", "Confirm new PIN:", QLineEdit.Password)
+            if not accepted:
+                return
+            if new != confirm:
+                QMessageBox.warning(self, "Parental controls", "The PINs do not match.")
+                return
+            try:
+                controls.change_pin(old, new)
+            except (OSError, ValueError, ParentalSettingsError) as error:
+                QMessageBox.warning(self, "Parental controls", str(error))
+            return
+        if not self.active_account_id:
+            QMessageBox.information(self, "Parental controls", "Open an account first.")
+            return
+        kind, accepted = QInputDialog.getItem(
+            self, "Protected categories", "Content type:", list(CONTENT_TYPES), 0, False
+        )
+        if not accepted:
+            return
+        categories = self.categories_per_stream_type.get(kind, [])
+        if not categories:
+            QMessageBox.information(self, "Parental controls", "No categories are loaded.")
+            return
+        dialog = CategoryVisibilityDialog(
+            self, kind, categories, controls.categories(self.active_account_id, kind),
+            parental=True,
+        )
+        dialog.setWindowTitle(f"Protect {kind} categories")
+        self._prepare_dialog_theme(dialog)
+        if dialog.exec() == QDialog.Accepted:
+            try:
+                controls.set_categories(self.active_account_id, kind, dialog.hidden_category_ids())
+            except (OSError, ValueError, ParentalSettingsError) as error:
+                QMessageBox.warning(self, "Parental controls", str(error))
+
     def _visible_categories(self, stream_type):
         """Return provider categories that are not explicitly hidden by the user."""
         hidden_ids = self.hidden_category_ids[stream_type]
@@ -2104,6 +2339,7 @@ class IPTVPlayerApp(QMainWindow):
             category
             for category in self.categories_per_stream_type.get(stream_type, [])
             if str(category.get('category_id', '')) not in hidden_ids
+            and not self._parental_category_requires(stream_type, category.get('category_id'))
         ]
 
     def _entries_in_visible_categories(self, stream_type):
@@ -2118,6 +2354,7 @@ class IPTVPlayerApp(QMainWindow):
             for entry in self.entries_per_stream_type.get(stream_type, [])
             if entry.get('category_id') is not None
             and str(entry.get('category_id')) in visible_category_ids
+            and not self._parental_entry_requires(stream_type, entry)
         ]
 
     def _category_display_text(self, stream_type, category_name, category_id=None):
@@ -2744,6 +2981,7 @@ class IPTVPlayerApp(QMainWindow):
             """)
 
         self.browse_catalog = BrowseCatalog(self.poster_cache, self.browse_tab)
+        self._browse_epg_controller = BrowseEpgController(self, self.browse_catalog.canvas)
         self.browse_catalog.entry_selected.connect(self._open_browse_entry)
         self.browse_catalog.sorting_changed.connect(self._save_browse_sort_preference)
         self.browse_catalog.entries_download_requested.connect(
@@ -2754,12 +2992,14 @@ class IPTVPlayerApp(QMainWindow):
 
     def _refresh_browse_catalog(self):
         """Refresh category rows using the active account and visibility settings."""
+        self._browse_epg_controller.reset()
         categories = {
             kind: self._visible_categories(kind) if self.content_enabled[kind] else []
             for kind in CONTENT_TYPES
         }
         entries = {
-            kind: self.entries_per_stream_type.get(kind, [])
+            kind: [entry for entry in self.entries_per_stream_type.get(kind, [])
+                   if not self._parental_entry_requires(kind, entry)]
             if self.content_enabled[kind] else []
             for kind in CONTENT_TYPES
         }
@@ -2782,6 +3022,8 @@ class IPTVPlayerApp(QMainWindow):
 
     def _open_browse_entry(self, stream_type, entry):
         """Select a browse card in the existing catalog and information panel."""
+        if self._parental_entry_requires(stream_type, entry) and not self._parental_unlock():
+            return
         if entry.get("_continue"):
             saved = next((item for item in load_history(self.history_file)
                           if item.get("key") == entry["_continue"]), None)
@@ -2983,6 +3225,11 @@ class IPTVPlayerApp(QMainWindow):
                     "season": str(data_season),
                     "finale": str(data.get("id")) == finale_id,
                 })
+                category_id = dialog.entry.get("category_id")
+                if category_id is not None and str(category_id):
+                    metadata["provider_category_id"] = str(category_id)
+                else:
+                    metadata.pop("provider_category_id", None)
                 url = data.get("url") or self._episode_download_url(data)
             else:
                 url = data.get("url") or self._history_entry_url(metadata)
@@ -3433,6 +3680,26 @@ class IPTVPlayerApp(QMainWindow):
         elif download_action is not None and selected_action is download_action:
             self._export_download_requests(requests, title, "download")
 
+    def _resolve_saved_download(self, saved):
+        if saved.get("account_id") != self.active_account_id:
+            return None
+        provider_key = sync_account_key(self.server, self.username)
+        if saved.get("provider_key") not in (None, provider_key):
+            return None
+        stream_id = str(saved.get("stream_id", ""))
+        extension = str(saved.get("extension", ""))
+        if (saved.get("content_type") not in ("Movies", "Series") or not stream_id.isdigit()
+                or not re.fullmatch(r"[a-zA-Z0-9]{0,8}", extension)
+                or not isinstance(saved.get("directory"), str)
+                or not isinstance(saved.get("title"), str)
+                or not isinstance(saved.get("metadata"), dict)):
+            return None
+        url = self._history_entry_url({
+            "type": saved["content_type"], "stream_id": stream_id,
+            "container_extension": extension,
+        })
+        return (url, self.current_user_agent, provider_key) if url else None
+
     def _queue_media_downloads(self, requests):
         """Queue selected movies or episodes using the active account settings."""
         account_id = self.active_account_id
@@ -3512,6 +3779,7 @@ class IPTVPlayerApp(QMainWindow):
         self.download_directory = directory
         self.download_directory_edit.setText(directory)
         self._scanned_downloads = None
+        self.downloads_dialog.set_library(directory, [])
         self._start_download_scan()
         return True
 
@@ -3529,12 +3797,27 @@ class IPTVPlayerApp(QMainWindow):
             )
 
     def _show_downloads(self):
+        if self._parental_entry_requires(None, None) and not self._parental_unlock():
+            return
+        self._start_download_scan()
         if self.downloads_dialog.isMinimized():
             self.downloads_dialog.showNormal()
         else:
             self.downloads_dialog.show()
         self.downloads_dialog.raise_()
         self.downloads_dialog.activateWindow()
+
+    def _play_downloaded_file(self, filename, title, playlist):
+        selected = next((index for index, item in enumerate(playlist)
+                         if item["url"] == filename), None)
+        if selected is None:
+            QMessageBox.warning(self, "Download unavailable", "The selected video is no longer available.")
+            return
+        self._browse_playback_queue = (playlist, selected, title)
+        try:
+            self.play_item(filename, title)
+        finally:
+            self._browse_playback_queue = None
 
     def _remember_download(self, account_id, content_type, stream_id, destination):
         try:
@@ -3564,6 +3847,7 @@ class IPTVPlayerApp(QMainWindow):
             return
         if not self.download_directory:
             self._scanned_downloads = None
+            self.downloads_dialog.set_library("", [])
             return
         self._download_scan_pending = False
         list_name = getattr(self, "download_list_name", None)
@@ -3585,6 +3869,13 @@ class IPTVPlayerApp(QMainWindow):
                 QMessageBox.warning(self, "Download folder unavailable", error)
             else:
                 self._scanned_downloads = result
+            self.downloads_dialog.set_library(
+                directory, result.get("library", []) if result else [], error
+            )
+            if hasattr(self, "browse_catalog"):
+                self.browse_catalog.canvas.set_indicators(
+                    getattr(self, "_history_entries", []), self._scanned_downloads, self.server
+                )
         if self._download_scan_pending:
             self._start_download_scan()
 
@@ -3659,6 +3950,8 @@ class IPTVPlayerApp(QMainWindow):
         self, requests, title, mode, includes_all=False
     ):
         """Resolve a mixed selection and deliver all URLs as one export."""
+        if self._parental_entry_requires(None, None) and not self._parental_unlock():
+            return
         restriction, series_count = export_restriction(
             requests,
             includes_all,
@@ -4533,11 +4826,15 @@ class IPTVPlayerApp(QMainWindow):
         self.default_sorting_order_box.setCurrentText(REMEMBER_LIST_SORTING)
         self.default_sorting_order_box.currentTextChanged.connect(lambda e: self.set_default_sorting_order(e, self.default_sorting_order_box))
 
-        self.update_checker = QPushButton("Check for updates")
+        self.update_checker = QPushButton("Check GitHub releases")
         self.update_checker.clicked.connect(lambda: self.check_for_updates(True))
+        self.koofr_update_button = QPushButton("Check Koofr updates")
+        self.koofr_update_button.clicked.connect(lambda: self.koofr_updater.check(True))
 
         self.auto_update_checkbox = QCheckBox("Auto check for updates")
-        self.auto_update_checkbox.setToolTip("Automatically check for updates at startup")
+        self.auto_update_checkbox.setToolTip(
+            "Check Koofr on Windows when sync is configured; otherwise check GitHub at startup"
+        )
         self.auto_update_checkbox.stateChanged.connect(self.toggle_auto_update)
 
         self.beta_update_checkbox = QCheckBox("Receive beta updates")
@@ -4551,6 +4848,8 @@ class IPTVPlayerApp(QMainWindow):
             "Configure request timeouts, Info refresh, LIVE status checks, and retries"
         )
         self.advanced_network_button.clicked.connect(self.open_network_settings)
+        parental_button = QPushButton("Parental controls…")
+        parental_button.clicked.connect(self._manage_parental_controls)
 
         self.theme_select_box = QComboBox()
         self.theme_select_box.addItems(["System", "Light", "Dark"])
@@ -4574,9 +4873,11 @@ class IPTVPlayerApp(QMainWindow):
         advanced_settings_layout = QHBoxLayout(self.advanced_settings_group_box)
         self.advanced_network_button.setText("Open advanced settings…")
         advanced_settings_layout.addWidget(self.advanced_network_button)
+        advanced_settings_layout.addWidget(parental_button)
 
         self.updates_group_box = QGroupBox("Updates")
         updates_layout = QHBoxLayout(self.updates_group_box)
+        updates_layout.addWidget(self.koofr_update_button)
         updates_layout.addWidget(self.update_checker)
         updates_layout.addWidget(self.auto_update_checkbox)
         updates_layout.addWidget(self.beta_update_checkbox)
@@ -4585,6 +4886,7 @@ class IPTVPlayerApp(QMainWindow):
         # Keep the Settings page in the exact functional order shown to the user.
         self.settings_layout.addWidget(self.account_controls,                0, 0, 1, 2)
         self.history_sync = HistorySync(self)
+        self.koofr_updater = WindowsKoofrUpdater(self)
         self.settings_layout.addWidget(self.content_group_box,               1, 0, 1, 2)
         self.settings_layout.addWidget(self.download_group_box,              2, 0, 1, 2)
         self.settings_layout.addWidget(self.history_sync.group_box,          3, 0, 1, 2)
@@ -4942,7 +5244,11 @@ class IPTVPlayerApp(QMainWindow):
 
         if enabled:
             self.auto_update_checkbox.setCheckState(Qt.Checked)
-            self.check_for_updates(False)
+            if (sys.platform == "win32" and getattr(sys, "frozen", False)
+                    and self.history_sync.configured()):
+                self.koofr_updater.check(False)
+            else:
+                self.check_for_updates(False)
 
     def init_progress_bar(self):
         self.progress_bar = QtWidgets.QProgressBar()
@@ -5605,12 +5911,23 @@ class IPTVPlayerApp(QMainWindow):
         if not self._current_catalog_signal():
             logging.debug("Ignoring catalog result from a previously selected account")
             return
+        controls = getattr(self, "parental", None)
+        if controls is not None and controls.enabled and not controls.unlocked:
+            self._stop_embedded_player_process()
+            dialog = getattr(self, "_browse_details", None)
+            if dialog is not None:
+                dialog.close()
+            for kind in CONTENT_TYPES:
+                self._reset_info_panel(kind)
         if view_state:
             self.series_navigation_level = 0
         print("Going to process IPTV data now")
 
         self.categories_per_stream_type = categories_per_stream_type
         self.entries_per_stream_type    = entries_per_stream_type
+        self._parental_catalog = ParentalCatalog(
+            self.active_account_id, categories_per_stream_type, entries_per_stream_type
+        )
 
         for stream_type, entries in self.entries_per_stream_type.items():
             self.category_item_counts[stream_type] = Counter(
@@ -6451,14 +6768,17 @@ class IPTVPlayerApp(QMainWindow):
     def _raw_entries_for_category(self, stream_type, category_name, category_id=None):
         """Return a fresh category list in provider or favorite insertion order."""
         if category_name == self.fav_categories_text:
-            return self._favorites_in_user_order(stream_type)
+            return [entry for entry in self._favorites_in_user_order(stream_type)
+                    if not self._parental_entry_requires(stream_type, entry)]
         if category_name == self.all_categories_text:
             return self._entries_in_visible_categories(stream_type)
         if self._custom_category_id(category_id):
-            return self._custom_category_entries(stream_type, category_id)
+            return [entry for entry in self._custom_category_entries(stream_type, category_id)
+                    if not self._parental_entry_requires(stream_type, entry)]
         return [
             entry for entry in self.entries_per_stream_type[stream_type]
             if entry.get('category_id') == category_id
+            and not self._parental_entry_requires(stream_type, entry)
         ]
 
     def category_item_clicked(self, clicked_item):
@@ -7109,6 +7429,13 @@ class IPTVPlayerApp(QMainWindow):
             "source_category_name": str(category_name or ""),
             "source_category_id": str(category_id or ""),
         })
+        provider_category = (
+            self.current_series_entry.get("category_id")
+            if stream_type == "Series" and self.current_series_entry
+            else data.get("category_id")
+        )
+        if provider_category is not None and str(provider_category):
+            metadata["provider_category_id"] = str(provider_category)
         if stream_type == "Series" and self.current_series_entry:
             metadata.update({
                 "series_id": str(self.current_series_entry.get("series_id", "")),
@@ -7192,6 +7519,9 @@ class IPTVPlayerApp(QMainWindow):
         return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
     def play_item(self, url, title="", history_entry=None, resume=False):
+        kind = history_entry.get("type") if isinstance(history_entry, dict) else None
+        if self._parental_entry_requires(kind, history_entry) and not self._parental_unlock():
+            return
         # Drain progress sent by the reusable player before deciding whether the
         # selected media has a resumable position.
         self._process_embedded_player_events()
@@ -7368,7 +7698,7 @@ class IPTVPlayerApp(QMainWindow):
         """Explain the VLC requirement and any automatic external fallback."""
         if fallback_command:
             fallback_message = (
-                "IPTV Player has switched to your previously selected external "
+                f"{APP_DISPLAY_NAME} has switched to your previously selected external "
                 "media player."
             )
         else:
@@ -7384,7 +7714,7 @@ class IPTVPlayerApp(QMainWindow):
         error_dialog.setText(
             "Internal VLC requires a compatible VLC installation on this "
             "computer, but its native library could not be loaded.\n\n"
-            "Install VLC from https://www.videolan.org/vlc/, restart IPTV Player, "
+            f"Install VLC from https://www.videolan.org/vlc/, restart {APP_DISPLAY_NAME}, "
             "and try again."
             f"{diagnostic_message}\n\n"
             f"{fallback_message}"
@@ -7446,6 +7776,9 @@ class IPTVPlayerApp(QMainWindow):
             playlist, current_idx, title = self._collect_visible_playlist(
                 url, history_entry
             )
+            playlist, current_idx = self._parental_playlist(
+                playlist, current_idx, url, title, history_entry
+            )
             saved_history = {
                 entry.get("key"): entry
                 for entry in load_history(self.history_file)
@@ -7498,6 +7831,24 @@ class IPTVPlayerApp(QMainWindow):
                 "Embedded play failed "
                 f"[{'<local file>' if path.isabs(url) else private_url_log_reference(url)}]: {e}"
             )
+
+    def _parental_playlist(self, playlist, index, url, title, history_entry):
+        if not self._parental_entry_requires(None, None):
+            return playlist, index
+        selected = None
+        allowed = []
+        if 0 <= index < len(playlist) and playlist[index].get("url") == url:
+            for position, item in enumerate(playlist):
+                metadata = item.get("history")
+                kind = metadata.get("type") if isinstance(metadata, dict) else None
+                if self._parental_entry_requires(kind, metadata):
+                    continue
+                if position == index:
+                    selected = len(allowed)
+                allowed.append(item)
+        if selected is None:
+            return [{"name": title, "url": url, "history": history_entry}], 0
+        return allowed, selected
 
     def _ensure_embedded_player_process(self):
         """Start the isolated player process and its private command channel."""

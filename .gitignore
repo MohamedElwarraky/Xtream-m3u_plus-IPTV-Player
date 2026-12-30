@@ -1,5 +1,6 @@
 config.ini
 download_device.json
+download_queue.json
 sync.json
 sync_state.*.json
 streamnator-*.json

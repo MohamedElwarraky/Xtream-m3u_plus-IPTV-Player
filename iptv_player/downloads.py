@@ -141,7 +141,8 @@ def _transfer(url, partial, user_agent, cancelled, progress):
             raise _IncompleteDownload("The provider returned an incomplete media file.")
 
 
-def download_media(url, title, directory, user_agent, cancelled, progress, *, filename=None):
+def download_media(url, title, directory, user_agent, cancelled, progress, *, filename=None,
+                   preserve_partial=None):
     """Download one media file, retaining resumable partial data on failure."""
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -192,8 +193,9 @@ def download_media(url, title, directory, user_agent, cancelled, progress, *, fi
                 if cancelled.wait(5 * max(1, attempts)):
                     raise DownloadCancelled() from None
     except DownloadCancelled:
-        try:
-            os.remove(partial)
-        except FileNotFoundError:
-            pass
+        if preserve_partial is None or not preserve_partial.is_set():
+            try:
+                os.remove(partial)
+            except FileNotFoundError:
+                pass
         raise

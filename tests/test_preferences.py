@@ -11,6 +11,7 @@ from iptv_player.config.preferences import (
     load_beta_update_preference,
     load_content_preferences,
     load_download_directory,
+    load_download_sort,
     remove_content_preferences,
     load_player_preference,
     load_sorting_preference,
@@ -19,6 +20,7 @@ from iptv_player.config.preferences import (
     save_beta_update_preference,
     save_content_preferences,
     save_download_directory,
+    save_download_sort,
     save_player_preference,
     save_sorting_preference,
     save_theme_preference,
@@ -26,6 +28,15 @@ from iptv_player.config.preferences import (
 
 
 class ApplicationPreferenceTests(unittest.TestCase):
+    def test_download_sort_preserves_the_download_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "userdata.ini"
+            save_download_directory(filename, directory)
+            self.assertEqual(load_download_sort(filename), "folder")
+            save_download_sort(filename, "newest")
+            self.assertEqual(load_download_sort(filename), "newest")
+            self.assertEqual(load_download_directory(filename), directory)
+
     def test_download_directory_persists_without_changing_other_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             filename = Path(directory) / "userdata.ini"

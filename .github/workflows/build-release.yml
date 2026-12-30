@@ -39,10 +39,10 @@ jobs:
         run: |
           $version = python -c 'from iptv_player.constants import CURRENT_VERSION; print(CURRENT_VERSION)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -LiteralPath dist/IPTV.Player.exe -DestinationPath "dist/IPTV-Player-Windows-x64.$version.zip" -Force
+          Compress-Archive -LiteralPath dist/NovaIPTV.exe -DestinationPath "dist/NovaIPTV-Windows-x64.$version.zip" -Force
       - uses: actions/upload-artifact@v7
         with:
-          path: dist/IPTV-Player-Windows-x64.*.zip
+          path: dist/NovaIPTV-Windows-x64.*.zip
           if-no-files-found: error
           retention-days: 7
           archive: false
@@ -67,14 +67,14 @@ jobs:
                 dbus-libs xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil
               python3.12 -m venv .venv
               bash build_IPTV_Player_Linux.sh
-              test -x dist/IPTV_Player
+              test -x dist/NovaIPTV
               # Archive the executable to preserve its permission bits.
               version=$(python3.12 -c "from iptv_player.constants import CURRENT_VERSION; print(CURRENT_VERSION)")
-              tar -czf "dist/IPTV-Player-Rocky9-x64.$version.tar.gz" -C dist IPTV_Player
+              tar -czf "dist/NovaIPTV-Rocky9-x64.$version.tar.gz" -C dist NovaIPTV
             '
       - uses: actions/upload-artifact@v7
         with:
-          path: dist/IPTV-Player-Rocky9-x64.*.tar.gz
+          path: dist/NovaIPTV-Rocky9-x64.*.tar.gz
           if-no-files-found: error
           retention-days: 7
           archive: false
@@ -109,12 +109,12 @@ jobs:
           test "$(python -c 'import platform; print(platform.machine())')" = "$TARGET_ARCH"
           python -m venv .venv
           bash build_IPTV_Player_macOS.sh
-          test "$(lipo -archs 'dist/IPTV Player.app/Contents/MacOS/IPTV Player')" = "$TARGET_ARCH"
+          test "$(lipo -archs 'dist/NovaIPTV.app/Contents/MacOS/NovaIPTV')" = "$TARGET_ARCH"
           version=$(python -c 'from iptv_player.constants import CURRENT_VERSION; print(CURRENT_VERSION)')
-          mv "dist/IPTV Player $version.dmg" "dist/IPTV.Player.$version.$TARGET_ARCH.dmg"
+          mv "dist/NovaIPTV $version.dmg" "dist/NovaIPTV.$version.$TARGET_ARCH.dmg"
       - uses: actions/upload-artifact@v7
         with:
-          path: dist/IPTV.Player.*.${{ matrix.arch }}.dmg
+          path: dist/NovaIPTV.*.${{ matrix.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
           archive: false
@@ -143,10 +143,10 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           assets=(
-            "release-assets/IPTV-Player-Windows-x64.$RELEASE_TAG.zip"
-            "release-assets/IPTV-Player-Rocky9-x64.$RELEASE_TAG.tar.gz"
-            "release-assets/IPTV.Player.$RELEASE_TAG.x86_64.dmg"
-            "release-assets/IPTV.Player.$RELEASE_TAG.arm64.dmg"
+            "release-assets/NovaIPTV-Windows-x64.$RELEASE_TAG.zip"
+            "release-assets/NovaIPTV-Rocky9-x64.$RELEASE_TAG.tar.gz"
+            "release-assets/NovaIPTV.$RELEASE_TAG.x86_64.dmg"
+            "release-assets/NovaIPTV.$RELEASE_TAG.arm64.dmg"
           )
           for asset in "${assets[@]}"; do
             if [[ ! -s "$asset" ]]; then

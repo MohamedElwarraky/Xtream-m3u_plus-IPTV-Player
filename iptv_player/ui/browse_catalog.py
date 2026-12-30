@@ -1,6 +1,8 @@
 """A virtualized, category-row browser backed by the existing IPTV catalog."""
 
 from bisect import bisect_right
+import os
+import re
 
 from PyQt5.QtCore import QRect, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen
@@ -10,8 +12,10 @@ from PyQt5.QtWidgets import (
 )
 
 from iptv_player.ui.poster_catalog import poster_url
+from iptv_player.constants import APP_DISPLAY_NAME
+from iptv_player.download_links import clean, download_tag
 from iptv_player.utils.search import normalize_search_text
-from iptv_player.utils.sorting import BROWSE_SORT_MODES, ordered_catalog_entries
+from iptv_player.utils.sorting import BROWSE_SORT_MODES, ordered_catalog_entries, provider_added
 
 
 _BACKGROUND = QColor("#141414")
@@ -21,6 +25,7 @@ _ACCENT = QColor("#e50914")
 _MARGIN = 20
 _CARD_GAP = 10
 _CONTINUE = "\x00continue"
+_RECENT = "\x00recent"
 
 
 class _CategoryCanvas(QAbstractScrollArea):
@@ -30,6 +35,7 @@ class _CategoryCanvas(QAbstractScrollArea):
     category_selected = pyqtSignal(str, str)
     entries_download_requested = pyqtSignal(str, object, str)
     continue_removal_requested = pyqtSignal(object)
+    visible_live_changed = pyqtSignal(object)
 
     def __init__(self, artwork_cache, parent=None):
         super().__init__(parent)
@@ -39,17 +45,35 @@ class _CategoryCanvas(QAbstractScrollArea):
         self._offsets = {}
         self._selected = None
         self._grid = False
+        self._progress = {}
+        self._downloaded_movies = set()
+        self._downloaded_movie_names = set()
+        self._downloaded_series = set()
+        self._programmes = {}
+        self._visible_live = []
+        self._visible_ids = None
+        self._visible_timer = QTimer(self)
+        self._visible_timer.setSingleShot(True)
+        self._visible_timer.setInterval(300)
+        self._visible_timer.timeout.connect(
+            lambda: self.visible_live_changed.emit(self._visible_live)
+        )
         self.setFrameShape(QAbstractScrollArea.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.StrongFocus)
         self.viewport().setCursor(Qt.PointingHandCursor)
         self._artwork.image_ready.connect(self.viewport().update)
 
-    @staticmethod
-    def _metrics(row):
-        return (208, 117, 193) if row["type"] == "LIVE" else (136, 204, 280)
+    def _metrics(self, row):
+        if row["type"] == "LIVE":
+            return 208, 117, max(193, 165 + 2 * self.fontMetrics().height())
+        return 136, 204, 280
 
     def set_rows(self, rows, grid=False):
+        self._visible_timer.stop()
+        self._visible_ids = None
+        self._visible_live = []
+        self.visible_live_changed.emit([])
         self._rows = rows
         self._grid = grid and bool(rows)
         self._row_tops = [0]
@@ -60,6 +84,18 @@ class _CategoryCanvas(QAbstractScrollArea):
         self.verticalScrollBar().setValue(0)
         self._update_scrollbar()
         self.viewport().update()
+
+    def set_programmes(self, programmes):
+        if self._programmes != programmes:
+            self._programmes = dict(programmes)
+            self.viewport().update()
+
+    def _queue_visible_live(self, entries):
+        identities = tuple(str(entry.get("stream_id")) for entry in entries)
+        if identities != self._visible_ids:
+            self._visible_ids = identities
+            self._visible_live = entries
+            self._visible_timer.start()
 
     def _update_scrollbar(self):
         bar = self.verticalScrollBar()
@@ -92,6 +128,49 @@ class _CategoryCanvas(QAbstractScrollArea):
     def _grid_columns(self, row):
         return self._visible_card_count(row)
 
+    def set_indicators(self, history, scanned, server):
+        progress = {}
+        for item in history:
+            kind = item.get("type")
+            identity = item.get("series_id") if kind == "Series" else item.get("stream_id")
+            if kind not in ("Movies", "Series") or not identity:
+                continue
+            duration = item.get("duration_ms", 0)
+            position = item.get("position_ms", 0)
+            if isinstance(duration, (int, float)) and isinstance(position, (int, float)) and duration > 0:
+                progress.setdefault((kind, str(identity)), max(0, min(100, int(position * 100 / duration))))
+        scanned = scanned or {}
+        tagged = scanned.get("tagged", {})
+        suffix = download_tag("movie", "0", server).rsplit("-", 1)[-1]
+        movie_ids = set()
+        series = set()
+        for tag, filename in tagged.items():
+            if not filename:
+                continue
+            match = re.fullmatch(r"movie-(\d+)-([0-9a-f]+)", tag)
+            if match and match.group(2) == suffix:
+                movie_ids.add(match.group(1))
+            if tag.startswith("series-") and tag.endswith("-" + suffix):
+                series.add(os.path.basename(os.path.dirname(filename)).casefold())
+        series.update(folder for folder, _stem, filename in scanned.get("episodes", []) if filename)
+        self._progress = progress
+        self._downloaded_movies = movie_ids
+        self._downloaded_movie_names = {
+            name for name, filename in scanned.get("movies", {}).items() if filename
+        }
+        self._downloaded_series = series
+        self.viewport().update()
+
+    def _indicators(self, kind, entry):
+        identity = entry.get("series_id" if kind == "Series" else "stream_id")
+        name = clean(str(entry.get("_indicator_name") or entry.get("name") or entry.get("title") or "")).casefold()
+        downloaded = (
+            kind == "Movies" and (str(identity) in self._downloaded_movies
+                                  or name in self._downloaded_movie_names)
+            or kind == "Series" and name in self._downloaded_series
+        )
+        return self._progress.get((kind, str(identity)), 0), bool(downloaded)
+
     def _paint_card(self, painter, row, row_index, index, x, y):
         width, height, row_height = self._metrics(row)
         entry = row["items"][index][0]
@@ -115,6 +194,15 @@ class _CategoryCanvas(QAbstractScrollArea):
             painter.setFont(fallback_font)
             painter.setPen(QColor("#aaaaaa"))
             painter.drawText(poster, Qt.AlignCenter, initials or "?")
+        progress, downloaded = self._indicators(row["type"], entry)
+        if progress:
+            painter.fillRect(QRect(x, y + height - 4, width, 4), QColor("#555555"))
+            painter.fillRect(QRect(x, y + height - 4, width * progress // 100, 4), _ACCENT)
+        if downloaded:
+            marker = QRect(x + width - 27, y + 5, 22, 22)
+            painter.fillRect(marker, QColor("#2e7d32"))
+            painter.setPen(_TEXT)
+            painter.drawText(marker, Qt.AlignCenter, "✓")
         if self._selected == (row_index, index):
             painter.setPen(QPen(_ACCENT, 3))
             painter.setBrush(Qt.NoBrush)
@@ -122,18 +210,36 @@ class _CategoryCanvas(QAbstractScrollArea):
         painter.setFont(self.font())
         painter.setPen(_TEXT)
         text = painter.fontMetrics().elidedText(title, Qt.ElideRight, width)
-        painter.drawText(QRect(x, y + height + 5, width, row_height - height - 46),
+        title_height = (painter.fontMetrics().height() if row["type"] == "LIVE"
+                        else row_height - height - 46)
+        painter.drawText(QRect(x, y + height + 5, width, title_height),
                          Qt.AlignHCenter | Qt.AlignTop, text)
+        if row["type"] == "LIVE":
+            programme = self._programmes.get(str(entry.get("stream_id")), "")
+            if programme:
+                painter.setPen(QColor("#aaaaaa"))
+                text = painter.fontMetrics().elidedText(programme, Qt.ElideRight, width)
+                painter.drawText(QRect(x, y + height + 7 + title_height, width, title_height),
+                                 Qt.AlignHCenter | Qt.AlignTop, text)
 
     def paintEvent(self, event):
         painter = QPainter(self.viewport())
         painter.fillRect(event.rect(), _BACKGROUND)
         painter.setRenderHint(QPainter.Antialiasing)
         if not self._rows:
+            self._queue_visible_live([])
             painter.setPen(_TEXT)
             painter.drawText(self.viewport().rect(), Qt.AlignCenter, "No matching content")
             return
         scroll = self.verticalScrollBar().value()
+        visible_live = []
+
+        def remember(row, index, x, y):
+            if (row["type"] == "LIVE" and row["items"][index][0].get("stream_id") not in (None, "", 0)
+                    and x < self.viewport().width() and y < self.viewport().height()
+                    and y + self._metrics(row)[2] - 38 > 0):
+                visible_live.append(row["items"][index][0])
+
         if self._grid:
             row = self._rows[0]
             width, _, row_height = self._metrics(row)
@@ -151,11 +257,11 @@ class _CategoryCanvas(QAbstractScrollArea):
                     index = grid_row * columns + column
                     if index >= len(row["items"]):
                         break
-                    self._paint_card(
-                        painter, row, 0, index,
-                        _MARGIN + column * (width + _CARD_GAP),
-                        38 + grid_row * row_height - scroll,
-                    )
+                    x = _MARGIN + column * (width + _CARD_GAP)
+                    y = 38 + grid_row * row_height - scroll
+                    self._paint_card(painter, row, 0, index, x, y)
+                    remember(row, index, x, y)
+            self._queue_visible_live(visible_live)
             return
         for row_index in self._visible_row_numbers():
             row = self._rows[row_index]
@@ -177,6 +283,8 @@ class _CategoryCanvas(QAbstractScrollArea):
             for index in range(offset, min(len(row["items"]), offset + count)):
                 x = _MARGIN + (index - offset) * (width + _CARD_GAP)
                 self._paint_card(painter, row, row_index, index, x, y + 38)
+                remember(row, index, x, y + 38)
+        self._queue_visible_live(visible_live)
 
     def _hit_test(self, point):
         absolute_y = point.y() + self.verticalScrollBar().value()
@@ -188,22 +296,24 @@ class _CategoryCanvas(QAbstractScrollArea):
             grid_row, row_y = divmod(absolute_y - 38, row_height)
             column, remainder = divmod(point.x() - _MARGIN, width + _CARD_GAP)
             index = grid_row * self._grid_columns(row) + column
+            card_height = row_height - 38 if row["type"] == "LIVE" else height + 24
             if (column < self._grid_columns(row) and remainder < width
-                    and row_y < height + 24 and index < len(row["items"])):
+                    and row_y < card_height and index < len(row["items"])):
                 return ("card", 0, index)
             return ("row", 0, None)
         row_index = bisect_right(self._row_tops, absolute_y) - 1
         if row_index < 0 or row_index >= len(self._rows):
             return None
         row = self._rows[row_index]
-        width, height, _ = self._metrics(row)
+        width, height, row_height = self._metrics(row)
         y = absolute_y - self._row_tops[row_index]
         if 3 <= y < 33 and point.x() >= self.viewport().width() - 105:
             return ("previous" if point.x() < self.viewport().width() - 62 else "next",
                     row_index, None)
         if 3 <= y < 33:
             return ("category", row_index, None)
-        if not (38 <= y < 38 + height + 24) or point.x() < _MARGIN:
+        card_height = row_height - 38 if row["type"] == "LIVE" else height + 24
+        if not (38 <= y < 38 + card_height) or point.x() < _MARGIN:
             return ("row", row_index, None)
         slot, remainder = divmod(point.x() - _MARGIN, width + _CARD_GAP)
         index = self._offsets.get(row_index, 0) + slot
@@ -321,6 +431,7 @@ class BrowseCatalog(QWidget):
         super().__init__(parent)
         self._groups = []
         self._continue = []
+        self._recent = []
         self._kind = "All"
         self._query = ""
         self.setObjectName("browseCatalog")
@@ -338,7 +449,7 @@ class BrowseCatalog(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 8)
         header = QHBoxLayout()
-        brand = QLabel("STREAMNATOR")
+        brand = QLabel(APP_DISPLAY_NAME.upper())
         brand.setStyleSheet("color: #e50914; font-size: 19px; font-weight: bold;")
         header.addWidget(brand)
         self.search = QLineEdit()
@@ -378,6 +489,8 @@ class BrowseCatalog(QWidget):
             ("Sort: Z-A", "z_a"),
             ("Sort: Rating high", "rating_desc"),
             ("Sort: Rating low", "rating_asc"),
+            ("Sort: Newest first", "newest"),
+            ("Sort: Oldest first", "oldest"),
         ):
             self.sort_selector.addItem(label, mode)
         self.category = QComboBox()
@@ -440,6 +553,20 @@ class BrowseCatalog(QWidget):
             return
         position = self.save_position()
         self._continue = groups
+        self._refresh_categories()
+        self.restore_position(position)
+
+    def set_recent(self, entries):
+        """Show recently watched live catalog entries in their history order."""
+        items = [(entry, normalize_search_text(str(entry.get("name") or entry.get("title") or "")))
+                 for entry in entries]
+        groups = ([{"key": ("LIVE", _RECENT), "type": "LIVE",
+                    "name": "Recently Watched", "items": items, "ordered_items": {}}]
+                  if items else [])
+        if groups == self._recent:
+            return
+        position = self.save_position()
+        self._recent = groups
         self._refresh_categories()
         self.restore_position(position)
 
@@ -539,6 +666,11 @@ class BrowseCatalog(QWidget):
                 cache[mode] = sorted(
                     group["items"], key=lambda item: item[1], reverse=mode == "z_a"
                 )
+            elif mode in ("newest", "oldest"):
+                cache[mode] = sorted(
+                    group["items"], key=lambda item: provider_added(item[0]),
+                    reverse=mode == "newest",
+                )
             else:
                 indexed = {id(item[0]): item for item in group["items"]}
                 ordered = ordered_catalog_entries(
@@ -549,8 +681,8 @@ class BrowseCatalog(QWidget):
         return cache[mode]
 
     def _shown_groups(self):
-        """Continue Watching is part of the All view only, as on Android."""
-        return (self._continue if self._kind == "All" else []) + self._groups
+        """Personal rows are part of the All view only, as on Android."""
+        return (self._continue + self._recent if self._kind == "All" else []) + self._groups
 
     def _open_category(self, kind, category_id):
         key = (kind, category_id)
@@ -568,7 +700,8 @@ class BrowseCatalog(QWidget):
                     continue
             if category is not None and tuple(category) != group["key"]:
                 continue
-            ordered = group["items"] if group["key"][1] == _CONTINUE else self._ordered_items(group)
+            ordered = (group["items"] if group["key"][1] in (_CONTINUE, _RECENT)
+                       else self._ordered_items(group))
             items = [
                 item for item in ordered
                 if (not self._query or self._query in item[1])

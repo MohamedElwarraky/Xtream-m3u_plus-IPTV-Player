@@ -33,6 +33,7 @@ FIELDS = {
     "duration": "duration_ms", "cat_id": "source_category_id",
     "cat_name": "source_category_name", "series_id": "series_id",
     "series": "series_title", "series_cat": "series_category_id",
+    "provider_cat": "provider_category_id",
     "season": "season", "finale": "finale", "episode": "episode",
 }
 
@@ -57,7 +58,21 @@ def load_state(filename, source=""):
     one (the account was removed and added again) starts empty, which must not
     be mistaken for the user removing everything.
     """
-    data = read_json_mapping(filename)
+    try:
+        with open(filename, encoding="utf-8") as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError, UnicodeError) as error:
+        raise SyncError("Sync failed: the local sync state could not be read") from error
+    if not isinstance(data, dict):
+        raise SyncError("Sync failed: the local sync state is invalid")
+    for name in SECTIONS:
+        records = data.get(name, {})
+        held = data.get(f"local_{name}", [])
+        if (not isinstance(records, dict) or len(_records(records)) != len(records)
+                or not isinstance(held, list) or not all(isinstance(key, str) for key in held)):
+            raise SyncError("Sync failed: the local sync state is invalid")
     state = {name: _records(data.get(name)) for name in SECTIONS}
     same = data.get("source", "") == source
     for name in SECTIONS:
@@ -273,12 +288,16 @@ class Folder:
                 continue
             try:
                 data = response.json()
-            except ValueError:
-                continue
-            if isinstance(data, dict):
-                files.append(data)
-                if name == self.own:
-                    self.uploaded = data
+            except ValueError as error:
+                raise SyncError("Sync failed: a server sync file is invalid") from error
+            if (not isinstance(data, dict) or data.get("v") != 1
+                    or any(not isinstance(data.get(section), dict)
+                           or len(_records(data[section])) != len(data[section])
+                           for section in SECTIONS)):
+                raise SyncError("Sync failed: a server sync file is invalid or unsupported")
+            files.append(data)
+            if name == self.own:
+                self.uploaded = data
         return files
 
     def upload(self, data):

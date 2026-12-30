@@ -7,6 +7,32 @@ from PyQt5.QtWidgets import QTreeWidget, QTreeWidgetItem, QStyledItemDelegate, Q
 GROUP_ROLE = Qt.UserRole + 1
 
 
+def progress_text(entry):
+    try:
+        position = max(0, int(entry.get("position_ms", 0)))
+        duration = max(0, int(entry.get("duration_ms", 0)))
+    except (AttributeError, TypeError, ValueError):
+        return ""
+    if duration and position >= duration * 0.95:
+        return "Watched"
+    if position < 1000:
+        return ""
+
+    def clock(value):
+        hours, remainder = divmod(value // 1000, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+    if duration:
+        return f"Stopped at {clock(position)} of {clock(duration)} ({min(100, position * 100 // duration)}%)"
+    return f"Stopped at {clock(position)}"
+
+
+def _history_title(title, entry):
+    progress = progress_text(entry)
+    return f"{title} — {progress}" if progress else title
+
+
 class HistoryDateDelegate(QStyledItemDelegate):
     """Leave logical-pixel spacing between dates and the title column."""
 
@@ -81,14 +107,15 @@ def populate_history_tree(tree, entries, display_time, group_series=False, prese
         rows = []
         for entry in entries:
             timestamp = display_time(entry.get('last_viewed', ''))
-            item = QTreeWidgetItem((timestamp, entry.get('title', '')))
+            item = QTreeWidgetItem((timestamp, _history_title(entry.get('title', ''), entry)))
             item.setData(0, Qt.UserRole, entry)
             series_id = entry.get('series_id') if group_series else None
             if series_id:
                 series_id = str(series_id)
                 parent = groups.get(series_id)
                 if parent is None:
-                    parent = QTreeWidgetItem((timestamp, entry.get('series_title') or entry.get('title', '')))
+                    parent = QTreeWidgetItem((timestamp, _history_title(
+                        entry.get('series_title') or entry.get('title', ''), entry)))
                     # The group activates the newest retained episode through the existing handler.
                     parent.setData(0, Qt.UserRole, entry)
                     parent.setData(0, GROUP_ROLE, series_id)

@@ -216,6 +216,8 @@ def _normalize_entry(entry):
             entry.get("source_category_id", "") or ""
         ),
     }
+    if entry.get("provider_category_id") not in (None, ""):
+        normalized["provider_category_id"] = str(entry["provider_category_id"])
     if stream_type == "Series":
         normalized.update({
             "series_id": str(entry.get("series_id", "") or ""),

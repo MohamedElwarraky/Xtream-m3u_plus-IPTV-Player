@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import requests
 
@@ -101,6 +102,26 @@ class MediaDownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "incomplete"):
                 self.download()
         self.assertEqual(os.listdir(self.directory.name), ["A_ movie.mp4.part"])
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_pause_keeps_partial_for_restart(self, get):
+        pause = threading.Event()
+        pause.set()
+
+        def chunks():
+            yield b"abc"
+            self.cancelled.set()
+            yield b"def"
+
+        get.return_value = Response(chunks(), length=6)
+        with self.assertRaises(DownloadCancelled):
+            download_media(
+                "https://provider.test/movie.mp4", "A: movie",
+                self.directory.name, "agent", self.cancelled,
+                lambda *_: None, preserve_partial=pause,
+            )
+        with open(os.path.join(self.directory.name, "A_ movie.mp4.part"), "rb") as file:
+            self.assertEqual(b"abc", file.read())
 
     @patch("iptv_player.downloads.requests.get")
     def test_resumes_valid_range_and_preserves_partial_after_connection_error(self, get):
@@ -315,7 +336,7 @@ class DownloadQueueTests(unittest.TestCase):
         release = threading.Event()
         called = []
 
-        def download(url, title, directory, user_agent, cancelled, progress):
+        def download(url, title, directory, user_agent, cancelled, progress, **kwargs):
             called.append((title, user_agent))
             started.set()
             if not release.wait(5):
@@ -361,8 +382,98 @@ class DownloadQueueTests(unittest.TestCase):
             self.assertEqual(dialog.jobs[0]["state"], "Queued")
             self.assertFalse(dialog.jobs[0]["cancelled"].is_set())
 
+    def test_saved_queue_restores_without_storing_credentials(self):
+        with tempfile.TemporaryDirectory() as folder:
+            filename = os.path.join(folder, "queue.json")
+            url = "https://provider.test/movie/user/secret/1.mp4"
+            resolve = lambda saved: (url, "agent") if saved["account_id"] == "account" else None
+            first = DownloadsDialog()
+            second = DownloadsDialog()
+            self.addCleanup(first.close)
+            self.addCleanup(second.close)
+            first.configure_persistence(filename, resolve)
+            with patch.object(first, "_start_next"):
+                first.add_downloads(
+                    [("Movie", url, "Movies", "1", {"title": "Movie"})],
+                    folder, "agent", "account",
+                )
+                self.assertTrue(first.pause_for_exit())
+            with open(filename, encoding="utf-8") as file:
+                data = file.read()
+            self.assertNotIn("secret", data)
+            self.assertNotIn(url, data)
+            second.configure_persistence(filename, resolve)
+            with patch.object(second, "_start_next"):
+                second.restore_account("account")
+            self.assertEqual(["Queued"], [job["state"] for job in second.jobs])
+            self.assertEqual(url, second.jobs[0]["url"])
+
+    def test_pause_rejects_queue_that_cannot_be_restored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dialog = DownloadsDialog()
+            self.addCleanup(dialog.close)
+            dialog.configure_persistence(os.path.join(folder, "queue.json"), lambda _: None)
+            with patch.object(dialog, "_start_next"):
+                dialog.add_downloads(
+                    [("Movie", "https://provider.test/custom", "Movies", "1", {"title": "Movie"})],
+                    folder, "agent", "account",
+                )
+                self.assertFalse(dialog.pause_for_exit())
+            self.assertEqual("Queued", dialog.jobs[0]["state"])
+
+    @patch("iptv_player.downloads.requests.get")
+    def test_restored_queue_resumes_partial_media(self, get):
+        with tempfile.TemporaryDirectory() as folder:
+            filename = os.path.join(folder, "queue.json")
+            url = "https://provider.test/movie/user/secret/1.mp4"
+            resolve = lambda _: (url, "agent")
+            first = DownloadsDialog()
+            second = DownloadsDialog()
+            self.addCleanup(first.close)
+            self.addCleanup(second.close)
+            first.configure_persistence(filename, resolve)
+            with patch.object(first, "_start_next"):
+                first.add_downloads(
+                    [("Movie", url, "Movies", "1", {"title": "Movie"})],
+                    folder, "agent", "account",
+                )
+            movies = os.path.join(folder, "Movies")
+            os.mkdir(movies)
+            with open(os.path.join(movies, "Movie.mp4.part"), "wb") as file:
+                file.write(b"abc")
+            response = Response([b"def"], length=3, status=206)
+            response.headers["Content-Range"] = "bytes 3-5/6"
+            get.return_value = response
+            second.configure_persistence(filename, resolve)
+            second.restore_account("account")
+            deadline = time.monotonic() + 5
+            while second.has_active_downloads() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual("Completed", second.jobs[0]["state"])
+            with open(os.path.join(movies, "Movie.mp4"), "rb") as file:
+                self.assertEqual(b"abcdef", file.read())
+            self.assertEqual("bytes=3-", get.call_args.kwargs["headers"]["Range"])
+            second.pool.waitForDone(6000)
+
 
 class DownloadQueueStateTests(unittest.TestCase):
+    def test_queue_does_not_restore_after_provider_account_changes(self):
+        from IPTVPlayer import IPTVPlayerApp
+        from iptv_player.sync import account_key
+
+        window = SimpleNamespace(
+            active_account_id="account", server="https://new.test", username="user",
+            current_user_agent="agent", _history_entry_url=Mock(return_value="https://new.test/1.mp4"),
+        )
+        saved = {
+            "account_id": "account", "provider_key": account_key("https://old.test", "user"),
+            "stream_id": "1", "extension": "mp4", "directory": ".", "title": "Movie",
+            "content_type": "Movies", "metadata": {"title": "Movie"},
+        }
+        self.assertIsNone(IPTVPlayerApp._resolve_saved_download(window, saved))
+        window._history_entry_url.assert_not_called()
+
     def test_sequential_queue_skips_cancelled_items(self):
         class QueueHarness:
             add_downloads = DownloadsDialog.add_downloads
@@ -373,6 +484,8 @@ class DownloadQueueStateTests(unittest.TestCase):
             _resume_offset = DownloadsDialog._resume_offset
             cancel_selected = DownloadsDialog.cancel_selected
             list_name = None
+            queue_resolver = None
+            exiting = False
 
             def __init__(self):
                 self.jobs = []
@@ -385,6 +498,7 @@ class DownloadQueueStateTests(unittest.TestCase):
                 self.metrics_timer = Mock()
                 self._progress = Mock()
                 self.download_completed = Mock()
+                self._save_queue = Mock()
 
         queue = QueueHarness()
         first, second, third = Mock(), Mock(), Mock()

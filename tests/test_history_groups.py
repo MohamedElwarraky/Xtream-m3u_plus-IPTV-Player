@@ -122,6 +122,14 @@ class HistoryGroupTests(unittest.TestCase):
         self.assertEqual(self.tree.topLevelItem(0).childCount(), 0)
         self.assertEqual(self.tree.topLevelItem(0).text(1), 'Episode 3')
 
+    def test_progress_appears_for_group_and_episode_without_changing_entry(self):
+        entry = dict(self.entries[0], position_ms=65000, duration_ms=130000)
+        self.populate([entry])
+        group = self.tree.topLevelItem(0)
+        self.assertEqual(group.text(1), 'Show — Stopped at 1:05 of 2:10 (50%)')
+        self.assertEqual(group.child(0).text(1), 'Episode 3 — Stopped at 1:05 of 2:10 (50%)')
+        self.assertEqual(group.child(0).data(0, Qt.UserRole)['title'], 'Episode 3')
+
     def test_group_and_child_activate_existing_navigation_with_correct_episode(self):
         source = Path(__file__).resolve().parents[1] / 'IPTVPlayer.py'
         tree = ast.parse(source.read_text(encoding='utf-8'))
@@ -132,6 +140,7 @@ class HistoryGroupTests(unittest.TestCase):
         namespace = {'Qt': Qt, 'load_history': lambda filename: self.entries}
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), namespace)
         harness = type('Harness', (), {'_history_item_activated': namespace['_history_item_activated']})()
+        harness._parental_entry_requires = lambda kind, entry: False
         harness._process_embedded_player_events = Mock()
         harness._catalog_loaded = True
         harness.history_file = 'unused'

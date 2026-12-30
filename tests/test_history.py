@@ -1,6 +1,9 @@
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+
+from IPTVPlayer import IPTVPlayerApp
 
 from iptv_player.storage.history import (
     load_history,
@@ -13,6 +16,33 @@ from iptv_player.storage.history import (
 
 
 class PlaybackHistoryTests(unittest.TestCase):
+    def test_provider_category_is_distinct_from_selected_favorites(self):
+        window = SimpleNamespace(
+            active_account_id="account",
+            _selected_category=lambda _kind: ("Favorites", ""),
+            current_series_entry=None,
+        )
+        metadata = IPTVPlayerApp._history_metadata(
+            window, "Movies", {"stream_id": 1, "name": "Film", "category_id": "42"}
+        )
+        self.assertEqual(metadata["source_category_name"], "Favorites")
+        self.assertEqual(metadata["provider_category_id"], "42")
+        with tempfile.TemporaryDirectory() as directory:
+            filename = Path(directory) / "history.json"
+            record_history(filename, metadata, 10)
+            self.assertEqual(load_history(filename)[0]["provider_category_id"], "42")
+
+    def test_series_episode_uses_series_provider_category(self):
+        window = SimpleNamespace(
+            active_account_id="account",
+            _selected_category=lambda _kind: ("All", ""),
+            current_series_entry={"series_id": 3, "name": "Show", "category_id": "77"},
+            current_series_season="1",
+            currently_loaded_streams={},
+        )
+        metadata = IPTVPlayerApp._history_metadata(window, "Series", {"id": 5, "title": "Episode"})
+        self.assertEqual(metadata["provider_category_id"], "77")
+
     def test_updates_existing_item_and_limits_each_content_type(self):
         with tempfile.TemporaryDirectory() as directory:
             filename = Path(directory) / "history.json"

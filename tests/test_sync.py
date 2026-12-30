@@ -1,8 +1,12 @@
 """Two-device tests of history and favorites sync."""
 
+import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import Mock
 
 from iptv_player import sync
 from iptv_player.storage.favorites import set_favorite
@@ -104,6 +108,19 @@ class SyncTests(unittest.TestCase):
         self.pc.sync()
         self.assertEqual("S2 E5", self.pc.state["history"]["series:3"]["subtitle"])
 
+    def test_provider_category_round_trips_without_overwriting_source_category(self):
+        entry = dict(
+            watched(3, 10_000, "10:00:00"),
+            source_category_id="custom:abc", provider_category_id="77",
+        )
+        record_history(self.pc.history, entry, 10)
+        self.pc.sync()
+        self.assertEqual("77", self.pc.state["history"]["movie:3"]["provider_cat"])
+        self.phone.sync(self.pc)
+        saved = load_history(self.phone.history)[0]
+        self.assertEqual(saved["provider_category_id"], "77")
+        self.assertEqual(saved["source_category_id"], "custom:abc")
+
     def test_readding_an_account_does_not_remove_anything(self):
         record_history(self.pc.history, watched(1, 10_000, "10:00:00"), 10)
         self.pc.sync()
@@ -115,6 +132,81 @@ class SyncTests(unittest.TestCase):
     def test_sync_address_must_be_https(self):
         with self.assertRaises(sync.SyncError):
             sync.Folder("http://example.com/dav", "me", "secret", "ab", "cd")
+
+    def test_invalid_remote_file_stops_sync_instead_of_overwriting_it(self):
+        folder = sync.Folder("https://example.com/dav", "me", "secret", "ab", "cd")
+        listing = Mock(status_code=207, text="sync-ab-cd.json")
+        invalid = Mock(status_code=200)
+        invalid.json.return_value = {"v": 2, "history": {}, "favorites": {}}
+        folder.session.request = Mock(side_effect=[listing, invalid])
+        with self.assertRaisesRegex(sync.SyncError, "invalid or unsupported"):
+            folder.download()
+        self.assertEqual(["PROPFIND", "GET"],
+                         [call.args[0] for call in folder.session.request.call_args_list])
+
+    def test_two_devices_exchange_and_recover_state_through_webdav(self):
+        files = {}
+        folder_exists = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self, status, body=b""):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PROPFIND(self):
+                if not folder_exists.is_set():
+                    self.reply(404)
+                else:
+                    self.reply(207, "\n".join(files).encode())
+
+            def do_MKCOL(self):
+                folder_exists.set()
+                self.reply(201)
+
+            def do_GET(self):
+                value = files.get(self.path.rsplit("/", 1)[-1])
+                self.reply(200, value) if value is not None else self.reply(404)
+
+            def do_PUT(self):
+                files[self.path.rsplit("/", 1)[-1]] = self.rfile.read(
+                    int(self.headers["Content-Length"])
+                )
+                self.reply(201)
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        a = sync.Folder("https://example.test", "test", "test", "ab", "cd")
+        b = sync.Folder("https://example.test", "test", "test", "ab", "ef")
+        a.url = b.url = f"http://127.0.0.1:{server.server_port}/StreamNator/"
+        self.assertEqual([], a.download())
+        initial = {"v": 1, "history": {"movie:1": {"t": 5}}, "favorites": {}}
+        a.upload(initial)
+        self.assertEqual([initial], b.download())
+        b.upload(initial)
+        self.assertEqual([initial, initial], a.download())
+        files.clear()
+        folder_exists.clear()
+        recovered = sync.Folder("https://example.test", "test", "test", "ab", "ef")
+        recovered.url = b.url
+        self.assertEqual([], recovered.download())
+        recovered.upload(initial)
+        self.assertEqual(initial, json.loads(next(iter(files.values()))))
+
+    def test_invalid_local_state_is_not_treated_as_empty(self):
+        filename = self.pc.history.with_name("bad-state.json")
+        for data in ("{", '{"history":{"movie:1":{}}}', '{"local_history":"movie:1"}'):
+            filename.write_text(data, encoding="utf-8")
+            with self.assertRaisesRegex(sync.SyncError, "local sync state"):
+                sync.load_state(filename)
 
 
 if __name__ == "__main__":

@@ -72,7 +72,9 @@ class HistorySync(QObject):
         try:
             write_json_file(self.settings_file, self.settings)
         except OSError as error:
-            logging.warning("Could not save sync settings: %s", error)
+            logging.warning("Could not save sync settings: %s", type(error).__name__)
+            self.status.setText("Sync settings could not be saved")
+            return
         if not self.configured():
             self.status.setText("Sync is off")
         elif not self.sync():
@@ -143,6 +145,10 @@ class HistorySync(QObject):
         try:
             if context["account_id"] == self.window.active_account_id:
                 data = self._merge(context)
+            else:
+                context["error"] = "Account changed; sync will retry"
+        except sync.SyncError as error:
+            context["error"] = str(error)
         except (OSError, ValueError, TypeError) as error:
             logging.warning("Sync failed: %s", type(error).__name__)
             context["error"] = "Sync failed: could not update the local files"
@@ -162,6 +168,8 @@ class HistorySync(QObject):
 
     def _done(self, error):
         self.running = False
+        if error:
+            self._seen = None
         self.status.setText(error or time.strftime("Last synced at %H:%M"))
 
     def _catalog(self):

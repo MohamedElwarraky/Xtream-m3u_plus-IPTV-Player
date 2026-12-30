@@ -21,7 +21,8 @@ class PlaylistWidthTests(unittest.TestCase):
         sidebar_layout = QVBoxLayout(sidebar)
         playlist = QListWidget()
         playlist.addItem("A very long episode title " * 20)
-        sidebar_layout.addWidget(QLineEdit())
+        window.sidebar_search = QLineEdit()
+        sidebar_layout.addWidget(window.sidebar_search)
         sidebar_layout.addWidget(playlist)
         video = QWidget()
         video.setMinimumSize(640, 360)
@@ -63,7 +64,8 @@ class PlaylistWidthTests(unittest.TestCase):
         sidebar_layout = QVBoxLayout(sidebar)
         playlist = QListWidget()
         playlist.addItem("1. TV")
-        sidebar_layout.addWidget(QLineEdit())
+        window.sidebar_search = QLineEdit()
+        sidebar_layout.addWidget(window.sidebar_search)
         sidebar_layout.addWidget(playlist)
         window.sidebar = sidebar
         window.playlist_list = playlist

@@ -1,19 +1,20 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtGui import QPalette
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QListView, QAbstractItemView, QMessageBox
+from PyQt5.QtWidgets import QApplication, QLabel, QListView, QAbstractItemView, QMessageBox
 
 from iptv_player.storage.history import continue_entries, continue_target, record_history
 from iptv_player.ui.browse_catalog import BrowseCatalog
 from iptv_player.ui.browse_details import BrowseDetailsDialog, _progress_text
 from iptv_player.ui.poster_catalog import PosterCache
+from iptv_player.download_links import download_tag
 
 
 class BrowseCatalogTests(unittest.TestCase):
@@ -38,6 +39,9 @@ class BrowseCatalogTests(unittest.TestCase):
 
     def tearDown(self):
         self.browser.close()
+
+    def test_header_shows_app_name(self):
+        self.assertIn("NOVAIPTV", [label.text() for label in self.browser.findChildren(QLabel)])
 
     def test_search_is_debounced_and_uses_preindexed_normalized_names(self):
         self.browser.search.setText("cafe")
@@ -100,12 +104,44 @@ class BrowseCatalogTests(unittest.TestCase):
         self.assertEqual(changed, ["a_z"])
         self.assertEqual(len(self.browser.canvas._rows[0]["items"]), 1)
 
+    def test_date_sorting_uses_provider_timestamps(self):
+        self.browser.set_catalog(
+            {"Movies": [{"category_id": "1", "category_name": "Action"}]},
+            {"Movies": [
+                {"stream_id": 1, "category_id": "1", "name": "Older", "added": "100"},
+                {"stream_id": 2, "category_id": "1", "name": "Newer", "last_modified": "200"},
+                {"stream_id": 3, "category_id": "1", "name": "Unknown", "added": "invalid"},
+            ]},
+        )
+        self.browser.set_sort_mode("newest")
+        self.assertEqual([item[0]["stream_id"] for item in self.browser.canvas._rows[0]["items"]], [2, 1, 3])
+        self.browser.set_sort_mode("oldest")
+        self.assertEqual([item[0]["stream_id"] for item in self.browser.canvas._rows[0]["items"]], [3, 1, 2])
+
     def test_clicking_a_card_opens_the_original_catalog_entry(self):
         selected = []
         self.browser.entry_selected.connect(lambda kind, entry: selected.append((kind, entry)))
         QTest.mouseClick(self.browser.canvas.viewport(), Qt.LeftButton, pos=QPoint(30, 50))
         self.assertEqual(selected[0][0], "Movies")
         self.assertEqual(selected[0][1]["stream_id"], 1)
+
+    def test_watch_and_download_indicators_follow_history_and_folder_scan(self):
+        canvas = self.browser.canvas
+        canvas.set_indicators(
+            [{"type": "Movies", "stream_id": "1", "position_ms": 50, "duration_ms": 100},
+             {"type": "Series", "series_id": "3", "position_ms": 30, "duration_ms": 100}],
+            {"tagged": {download_tag("movie", "1", "https://provider.test"): "movie.mp4"},
+             "episodes": [("first show", "S1 E1 - Pilot", "episode.mp4")]},
+            "https://provider.test",
+        )
+        movie = canvas._rows[0]["items"][0][0]
+        series = canvas._rows[1]["items"][0][0]
+        self.assertEqual((50, True), canvas._indicators("Movies", movie))
+        self.assertEqual((30, True), canvas._indicators("Series", series))
+        canvas.viewport().update()
+        image = canvas.viewport().grab().toImage()
+        self.assertEqual("#e50914", image.pixelColor(30, 38 + 204 - 2).name())
+        self.assertEqual("#2e7d32", image.pixelColor(20 + 136 - 26, 38 + 6).name())
 
     def test_keyboard_open_retains_the_visible_row_for_playback(self):
         selected = []
@@ -116,6 +152,116 @@ class BrowseCatalogTests(unittest.TestCase):
             [item["stream_id"] for item in self.browser.selected_row_entries(kind, entry)],
             [1, 2],
         )
+
+    def test_recent_live_row_preserves_order_search_and_playback_selection(self):
+        entries = [
+            {"stream_id": 1, "category_id": "1", "name": "Zulu"},
+            {"stream_id": 2, "category_id": "1", "name": "Alpha"},
+        ]
+        self.browser.set_catalog(
+            {"LIVE": [{"category_id": "1", "category_name": "Channels"}]},
+            {"LIVE": entries},
+        )
+        self.browser.set_recent(entries)
+        self.browser.set_sort_mode("a_z")
+        rows = self.browser.canvas._rows
+        self.assertEqual([row["name"] for row in rows], ["Recently Watched", "Channels"])
+        self.assertEqual([item[0]["stream_id"] for item in rows[0]["items"]], [1, 2])
+        selected = []
+        self.browser.entry_selected.connect(lambda kind, entry: selected.append((kind, entry)))
+        QTest.mouseClick(self.browser.canvas.viewport(), Qt.LeftButton, pos=QPoint(30, 50))
+        kind, entry = selected[0]
+        self.assertIs(entry, entries[0])
+        self.assertEqual(self.browser.selected_row_entries(kind, entry), entries)
+        self.browser.search.setText("alpha")
+        QTest.qWait(250)
+        self.assertEqual([item[0]["stream_id"] for item in self.browser.canvas._rows[0]["items"]], [2])
+        self.browser._set_kind("Live TV")
+        self.assertNotIn("Recently Watched", [row["name"] for row in self.browser.canvas._rows])
+
+    def test_live_programme_label_is_painted_beneath_channel(self):
+        entry = {"stream_id": 1, "category_id": "1", "name": "Channel"}
+        self.browser.set_catalog(
+            {"LIVE": [{"category_id": "1", "category_name": "Channels"}]},
+            {"LIVE": [entry]},
+        )
+        canvas = self.browser.canvas
+        painter = Mock()
+        painter.fontMetrics.return_value.elidedText.side_effect = lambda text, *_: text
+        painter.fontMetrics.return_value.height.return_value = 20
+        canvas._paint_card(painter, canvas._rows[0], 0, 0, 20, 38)
+        self.assertNotIn("Evening news", [call.args[-1] for call in painter.drawText.call_args_list])
+        painter.reset_mock()
+        canvas.set_programmes({"1": "Evening news"})
+        canvas._paint_card(painter, canvas._rows[0], 0, 0, 20, 38)
+        calls = {call.args[-1]: call.args[0] for call in painter.drawText.call_args_list}
+        self.assertGreater(calls["Evening news"].y(), calls["Channel"].y())
+
+    def test_programme_requests_cover_only_visible_live_grid_cards(self):
+        entries = [{"stream_id": index, "category_id": "1", "name": str(index)}
+                   for index in range(10000)]
+        canvas = self.browser.canvas
+        visible = []
+        canvas.visible_live_changed.connect(visible.append)
+        self.browser.set_catalog(
+            {"LIVE": [{"category_id": "1", "category_name": "Channels"}]},
+            {"LIVE": entries},
+        )
+        self.browser.category.setCurrentIndex(1)
+        QTest.qWait(350)
+        first = {entry["stream_id"] for entry in visible[-1]}
+        self.assertTrue(first)
+        self.assertLess(len(first), 30)
+        canvas.verticalScrollBar().setValue(canvas.verticalScrollBar().maximum())
+        QTest.qWait(350)
+        last = {entry["stream_id"] for entry in visible[-1]}
+        self.assertTrue(last)
+        self.assertLess(len(last), 30)
+        self.assertTrue(first.isdisjoint(last))
+        self.assertIn(9999, last)
+
+    def test_recent_live_row_uses_active_visible_catalog_and_limits_history(self):
+        from IPTVPlayer import IPTVPlayerApp
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("IPTVPlayer.writable_data_directory", return_value=directory), \
+             patch.object(IPTVPlayerApp, "load_default_auto_update"), \
+             patch.object(IPTVPlayerApp, "load_startup_credentials"), \
+             patch.object(IPTVPlayerApp, "load_default_theme"), \
+             patch.object(IPTVPlayerApp, "_prewarm_embedded_player"):
+            window = IPTVPlayerApp()
+            self.addCleanup(window.close)
+            window.active_account_id = "account-a"
+            window.parental.create_pin("1357")
+            window.parental.set_categories("account-a", "LIVE", {"2"})
+            entries = [{"stream_id": index, "category_id": "1", "name": f"Channel {index}"}
+                       for index in range(1, 26)]
+            entries += [{"stream_id": 90, "category_id": "2", "name": "Protected"},
+                        {"stream_id": 91, "category_id": "3", "name": "Hidden"}]
+            categories = {"LIVE": [{"category_id": str(index), "category_name": str(index)}
+                                   for index in range(1, 4)], "Movies": [], "Series": []}
+            window.hidden_category_ids["LIVE"].add("3")
+            window.process_data({}, categories, {"LIVE": entries, "Movies": [], "Series": []})
+            window._lock_parental()
+            history = [
+                {"type": "LIVE", "stream_id": 90},
+                {"type": "LIVE", "stream_id": 91},
+                {"type": "LIVE", "stream_id": 999},
+                {"type": "LIVE", "stream_id": 1, "account_id": "other-account"},
+            ] + [{"type": "LIVE", "stream_id": index} for index in range(25, 0, -1)]
+            history.insert(5, {"type": "LIVE", "stream_id": 25})
+            window._refresh_continue_watching(history)
+            row = window.browse_catalog._recent[0]
+            self.assertEqual([item[0]["stream_id"] for item in row["items"]],
+                             list(range(25, 5, -1)))
+            window.browse_catalog.canvas._selected = (0, 0)
+            with patch.object(window, "_history_entry_url", return_value="local-stream"), \
+                 patch.object(window, "play_item") as play:
+                window._open_browse_entry("LIVE", row["items"][0][0])
+            self.assertEqual(play.call_args.args[1], "Channel 25")
+            self.assertEqual(play.call_args.args[2]["stream_id"], "25")
+            window._reset_provider_view_state()
+            self.assertFalse(window.browse_catalog._recent)
 
     def test_row_heading_opens_category_and_arrows_still_scroll(self):
         entries = [{"stream_id": index, "category_id": "1", "name": str(index)}
@@ -388,6 +534,8 @@ class BrowseCatalogTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in playlist], ["Pilot", "Return", "End"])
             self.assertEqual([item["history"]["finale"] for item in playlist],
                              [False, False, True])
+            self.assertEqual([item["history"]["provider_category_id"] for item in playlist],
+                             ["3", "3", "3"])
 
             window._remove_continue_watching(card)
             self.assertNotIn("Continue", window.browse_catalog.canvas._rows[0]["name"])

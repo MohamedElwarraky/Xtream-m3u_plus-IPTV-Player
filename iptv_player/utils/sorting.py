@@ -4,7 +4,19 @@ import math
 
 from iptv_player.utils.search import normalize_search_text
 
-BROWSE_SORT_MODES = ("disabled", "a_z", "z_a", "rating_desc", "rating_asc")
+BROWSE_SORT_MODES = (
+    "disabled", "a_z", "z_a", "rating_desc", "rating_asc", "newest", "oldest"
+)
+
+
+def provider_added(entry):
+    """Return the provider's added timestamp, or zero when it is unavailable."""
+    for field in ("added", "last_modified"):
+        try:
+            return int(entry[field])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return 0
 
 
 def provider_rating(entry):

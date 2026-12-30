@@ -5,6 +5,8 @@ import struct
 import sys
 from pathlib import Path
 
+from iptv_player.constants import APP_DISPLAY_NAME
+
 
 _PE_ARCHITECTURES = {
     0x014C: "32-bit",
@@ -112,7 +114,7 @@ def describe_vlc_load_failure(
         suffix = f" Technical details: {detail}" if detail else ""
         return (
             "VLC was found, but its native library could not be loaded. Install a "
-            "VLC package compatible with this system, then restart IPTV Player."
+            f"VLC package compatible with this system, then restart {APP_DISPLAY_NAME}."
             f"{suffix}"
         )
 
@@ -127,17 +129,17 @@ def describe_vlc_load_failure(
     if known and not compatible:
         installed = ", ".join(sorted({architecture for _item, architecture in known}))
         return (
-            f"A {installed} VLC installation was found, but IPTV Player requires "
+            f"A {installed} VLC installation was found, but {APP_DISPLAY_NAME} requires "
             f"{process_architecture} VLC. Install the standard {process_architecture} "
-            "version of VLC and restart IPTV Player."
+            f"version of VLC and restart {APP_DISPLAY_NAME}."
         )
 
     if library_paths:
         return (
             f"VLC was found, but its native library could not be loaded by the "
-            f"{process_architecture} IPTV Player. Reinstall the standard "
+            f"{process_architecture} {APP_DISPLAY_NAME}. Reinstall the standard "
             f"{process_architecture} version of VLC in the default location, then "
-            "restart IPTV Player."
+            f"restart {APP_DISPLAY_NAME}."
         )
 
     detail = str(error or "").strip()
@@ -145,6 +147,6 @@ def describe_vlc_load_failure(
     return (
         "No VLC native library was found in the Windows registry or standard "
         "installation folders. Install the standard VLC desktop application from "
-        "videolan.org using the default location, then restart IPTV Player."
+        f"videolan.org using the default location, then restart {APP_DISPLAY_NAME}."
         f"{suffix}"
     )

@@ -52,7 +52,7 @@ work like the Android app in `C:\others\IPTV\StreamNator_Android`. Implement the
 
 ```text
 +----------------------------------------------------------------------------+
-| STREAMNATOR   [ Search channels, movies, series                    ]  [ : ] |
+| NOVAIPTV      [ Search channels, movies, series                    ]  [ : ] |
 | (All) Live TV  Movies  Series  Favorites       [All categories v]  [ Sort ] |
 |                                                                            |
 | Continue Watching   Movies >                                               |

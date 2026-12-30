@@ -461,7 +461,7 @@ class NetworkSettingsDialog(QDialog):
 class CategoryVisibilityDialog(QDialog):
     """Choose which provider categories remain visible for one content type."""
 
-    def __init__(self, parent, stream_type, categories, hidden_category_ids):
+    def __init__(self, parent, stream_type, categories, hidden_category_ids, *, parental=False):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
         self.setWindowTitle(f"Select {stream_type} categories")
@@ -470,6 +470,9 @@ class CategoryVisibilityDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
+            "Uncheck categories to protect them with your PIN. Newly added "
+            "categories are not protected automatically."
+            if parental else
             "Checked categories are displayed. New provider categories are "
             "automatically checked."
         ))

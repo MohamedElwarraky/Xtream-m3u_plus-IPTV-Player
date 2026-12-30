@@ -16,14 +16,14 @@ MAIN_SCRIPT="IPTVPlayer.py"
 VERSION_FILE="iptv_player/constants.py"
 BUILD_PATH="build"
 DIST_PATH="dist"
-APP_NAME="IPTV Player"
+APP_NAME="NovaIPTV"
 APP_PATH="$DIST_PATH/$APP_NAME.app"
 VENV_PATH=".venv"
 VENV_PYTHON="$VENV_PATH/bin/python"
 
 # Remove generated specification files after both successful and failed builds.
 cleanup_spec_files() {
-  rm -f "IPTV Player.spec"
+  rm -f "NovaIPTV.spec"
 }
 trap cleanup_spec_files EXIT
 
@@ -68,7 +68,7 @@ if [ -d "$DIST_PATH" ]; then
 fi
 
 # PyInstaller writes specification files beside the script; remove stale variants.
-rm -f "IPTV Player.spec"
+rm -f "NovaIPTV.spec"
 
 # Generate all standard and Retina representations through Apple's native tool.
 # Small Finder icons then use their own bitmap instead of shrinking one large icon.

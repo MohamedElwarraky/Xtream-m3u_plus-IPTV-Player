@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import threading
 import uuid
 from pathlib import Path
@@ -129,7 +130,7 @@ def _import_private_list(root, names_file, old_file):
 
 def scan_download_folder(root, names_file=None, old_file=None):
     """Scan at most four folder levels, omitting partial and ambiguous files."""
-    tagged, untagged_movies, episodes, renamed = {}, {}, [], {}
+    tagged, untagged_movies, episodes, renamed, library = {}, {}, [], {}, []
     if names_file and old_file:
         _import_private_list(root, names_file, old_file)
     with _NAMES_LOCK:
@@ -165,7 +166,19 @@ def scan_download_folder(root, names_file=None, old_file=None):
                         os.path.join(relative, media_name)).replace(os.sep, "/")
             if partial:
                 continue
-            filename = filesystem_path(os.path.join(root, relative, media_name))
+            filename = filesystem_path(os.path.normpath(os.path.join(root, relative, media_name)))
+            try:
+                details = os.stat(filename, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(details.st_mode):
+                continue
+            library.append({
+                "path": filename,
+                "relative": os.path.normpath(os.path.join(relative, media_name)),
+                "size": details.st_size,
+                "modified": details.st_mtime,
+            })
             tag = tag or owners.get(_relative_key(
                 os.path.normpath(os.path.join(relative, media_name))))
             parts = relative.split(os.sep)
@@ -179,7 +192,24 @@ def scan_download_folder(root, names_file=None, old_file=None):
     if renamed:
         with _NAMES_LOCK:
             write_json_file(names_file, {"items": {**load_download_index(names_file), **renamed}})
-    return {"tagged": tagged, "movies": untagged_movies, "episodes": episodes}
+    return {"tagged": tagged, "movies": untagged_movies, "episodes": episodes,
+            "library": library}
+
+
+def delete_download_file(root, filename):
+    """Delete one regular video inside the selected download folder."""
+    root_path = os.path.normcase(os.path.realpath(root))
+    file_path = os.path.normcase(os.path.realpath(filename))
+    try:
+        inside_root = os.path.commonpath((root_path, file_path)) == root_path
+    except ValueError:
+        inside_root = False
+    if (not root or not inside_root or os.path.islink(filename)
+            or os.path.splitext(filename)[1].lower() not in _MEDIA_EXTENSIONS):
+        raise ValueError("The selected file is not a video in the download folder.")
+    if not stat.S_ISREG(os.lstat(filesystem_path(filename)).st_mode):
+        raise ValueError("The selected download is not a regular file.")
+    os.remove(filesystem_path(filename))
 
 
 def _find_episode(episodes, entry):

@@ -1,5 +1,6 @@
-"""Application metadata and defaults shared across IPTV Player modules."""
+"""Application metadata and defaults shared across NovaIPTV modules."""
 
+APP_DISPLAY_NAME = "NovaIPTV"
 CURRENT_VERSION = "v3.2.3"
 CURRENT_CONFIG_SCHEMA_VERSION = 5
 GITHUB_REPO = "Youri666/Xtream-m3u_plus-IPTV-Player"

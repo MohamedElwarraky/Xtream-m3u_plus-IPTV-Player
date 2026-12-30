@@ -13,6 +13,7 @@ from PyQt5 import QtCore, QtGui
 from PyQt5.QtGui import QFont
 
 from iptv_player.config import application_resource_path, load_advanced_preferences, writable_data_directory
+from iptv_player.constants import APP_DISPLAY_NAME
 from iptv_player.utils.privacy import redact_log_credentials
 
 
@@ -30,10 +31,10 @@ def acquire_application_lock():
     if lock.tryLock(0):
         return lock
     if lock.error() == QLockFile.LockFailedError:
-        message = "IPTV Player is already running."
+        message = f"{APP_DISPLAY_NAME} is already running."
     else:
         message = "Could not create the application lock. Check your cache folder permissions."
-    dialog = QMessageBox(QMessageBox.Information, "IPTV Player", message, QMessageBox.Ok)
+    dialog = QMessageBox(QMessageBox.Information, APP_DISPLAY_NAME, message, QMessageBox.Ok)
     dialog.setWindowIcon(QtGui.QIcon(application_resource_path(
         path.join('images', 'TV_icon.png'), path.dirname(path.dirname(__file__))
     )))

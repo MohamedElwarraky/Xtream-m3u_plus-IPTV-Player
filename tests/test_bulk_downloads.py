@@ -51,6 +51,7 @@ class BulkDownloadTests(unittest.TestCase):
     def setUp(self):
         methods, self.message_box, self.file_dialog = download_methods()
         self.window = type("DownloadHarness", (), methods)()
+        self.window._parental_entry_requires = lambda kind, entry: False
         self.window.active_account_id = "account"
         self.window.allow_all_category_exports = False
         self.window.max_series_per_export = 2

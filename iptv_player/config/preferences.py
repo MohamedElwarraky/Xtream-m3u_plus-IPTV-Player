@@ -80,6 +80,21 @@ def save_download_directory(filename, directory):
     write_config_file(filename, config)
 
 
+def load_download_sort(filename):
+    """Load the selected offline library sort mode."""
+    config = _read_download_config(filename)
+    return config.get("Downloads", "library-sort", fallback="folder")
+
+
+def save_download_sort(filename, mode):
+    """Save offline library sorting without replacing the download folder."""
+    config = _read_download_config(filename)
+    if not config.has_section("Downloads"):
+        config.add_section("Downloads")
+    config.set("Downloads", "library-sort", mode)
+    write_config_file(filename, config)
+
+
 def load_auto_update_preference(filename):
     """Return the saved automatic update choice, or None when absent."""
     try:

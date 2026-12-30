@@ -123,6 +123,9 @@ class ProviderPreferencesTests(unittest.TestCase):
             save_provider_preferences(first, {"LIVE": ["1"]}, {}, {"Movies": True})
             self.assertEqual(load_provider_preferences(first)["browse_sort"], "rating_desc")
             self.assertEqual(load_provider_preferences(second)["browse_sort"], "disabled")
+            for mode in ("newest", "oldest"):
+                save_browse_sort_preference(first, mode)
+                self.assertEqual(load_provider_preferences(first)["browse_sort"], mode)
 
     def test_browse_sort_does_not_overwrite_malformed_preferences(self):
         with tempfile.TemporaryDirectory() as directory:

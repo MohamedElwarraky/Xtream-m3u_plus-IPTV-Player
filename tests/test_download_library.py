@@ -1,17 +1,55 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from PyQt5.QtWidgets import QApplication, QListWidgetItem, QMessageBox
 from IPTVPlayer import IPTVPlayerApp
+from iptv_player.ui.downloads import DownloadsDialog
 from iptv_player.storage.downloads import (
-    account_download_index_file, claim_download_name, load_download_index, local_or_stream,
+    account_download_index_file, claim_download_name, delete_download_file, load_download_index, local_or_stream,
     prefer_local_playlist, remember_download, scan_download_folder,
 )
 
 
 class DownloadLibraryTests(unittest.TestCase):
+    def test_library_includes_copied_videos_and_excludes_partial_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "Series" / "Show"
+            folder.mkdir(parents=True)
+            video = folder / "S1 E2 - Pilot.mp4"
+            video.write_bytes(b"video")
+            (folder / "S1 E3 - Next.mp4.part").write_bytes(b"partial")
+            (root / "notes.txt").write_text("not a video")
+            entries = scan_download_folder(directory)["library"]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(Path(entries[0]["path"]), video)
+            self.assertEqual(entries[0]["size"], 5)
+            self.assertEqual(Path(entries[0]["relative"]), Path("Series") / "Show" / video.name)
+
+    def test_delete_is_limited_to_regular_videos_in_selected_folder(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as other:
+            movie = Path(directory) / "movie.mkv"
+            outside = Path(other) / "other.mkv"
+            partial = Path(directory) / "incomplete.mp4.part"
+            for file in (movie, outside, partial):
+                file.write_bytes(b"video")
+            with self.assertRaises(ValueError):
+                delete_download_file(directory, str(outside))
+            with self.assertRaises(ValueError):
+                delete_download_file(directory, str(partial))
+            with patch("iptv_player.storage.downloads.os.path.islink", return_value=True):
+                with self.assertRaises(ValueError):
+                    delete_download_file(directory, str(movie))
+            delete_download_file(directory, str(movie))
+            self.assertFalse(movie.exists())
+            self.assertTrue(outside.exists())
+            self.assertTrue(partial.exists())
+
     def test_scans_tagged_files_for_matching_provider_and_ignores_partials(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -176,6 +214,7 @@ class DownloadLibraryTests(unittest.TestCase):
                 self._process_embedded_player_events = Mock()
                 self._history_with_saved_progress = lambda entry: entry
                 self._record_history_access = lambda entry: entry
+                self._parental_entry_requires = lambda kind, entry: False
                 self.animate_progress = Mock()
 
         with tempfile.TemporaryDirectory() as directory:
@@ -199,6 +238,7 @@ class DownloadLibraryTests(unittest.TestCase):
         class EmbeddedHarness:
             _play_embedded = IPTVPlayerApp._play_embedded
             _load_download_index = IPTVPlayerApp._load_download_index
+            _parental_playlist = IPTVPlayerApp._parental_playlist
 
             def __init__(self, base, playlist):
                 self.download_index_base_file = str(base)
@@ -213,6 +253,7 @@ class DownloadLibraryTests(unittest.TestCase):
                 self._get_programme_service = Mock()
                 self._collect_visible_playlist = Mock(return_value=(playlist, 1, "Second"))
                 self._ensure_embedded_player_process = Mock()
+                self._parental_entry_requires = lambda kind, entry: False
                 self.animate_progress = Mock()
 
         with tempfile.TemporaryDirectory() as directory:
@@ -247,6 +288,100 @@ class DownloadLibraryTests(unittest.TestCase):
         window.downloads_dialog.isMinimized.return_value = False
         IPTVPlayerApp._show_downloads(window)
         window.downloads_dialog.show.assert_called_once()
+
+
+class DownloadLibraryUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_sorting_and_playback_use_only_siblings_in_episode_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in (Path("Series") / "Show" / "S1 E10 - Ten.mp4",
+                         Path("Series") / "Show" / "S1 E2 - Two.mp4",
+                         Path("Movies") / "Another.mp4"):
+                video = root / name
+                video.parent.mkdir(parents=True, exist_ok=True)
+                video.write_bytes(b"video")
+            dialog = DownloadsDialog()
+            self.addCleanup(dialog.close)
+            dialog.set_library(directory, scan_download_folder(directory)["library"])
+            received = []
+            dialog.play_requested.connect(lambda filename, title, items: received.append((filename, title, items)))
+            self.assertIn("S1 E2 - Two", dialog.library_list.item(1).text())
+            self.assertIn("S1 E10 - Ten", dialog.library_list.item(2).text())
+            dialog.library_list.setCurrentRow(2)
+            dialog.play_selected_file()
+            self.assertEqual(received[0][1], "S1 E10 - Ten")
+            self.assertEqual([item["name"] for item in received[0][2]],
+                             ["S1 E2 - Two", "S1 E10 - Ten"])
+            dialog.library_sort.setCurrentIndex(dialog.library_sort.findData("name_desc"))
+            self.assertIn("S1 E10 - Ten", dialog.library_list.item(0).text())
+
+    def test_delete_confirmation_and_refresh_remove_completed_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "movie.mp4"
+            video.write_bytes(b"video")
+            dialog = DownloadsDialog()
+            self.addCleanup(dialog.close)
+            dialog.set_library(directory, scan_download_folder(directory)["library"])
+            queue_item = QListWidgetItem("Movie - Completed")
+            dialog.list.addItem(queue_item)
+            dialog.jobs.append({"state": "Completed", "destination": str(video), "item": queue_item})
+            dialog.library_list.setCurrentRow(0)
+            with patch("iptv_player.ui.downloads.QMessageBox.question", return_value=QMessageBox.No):
+                dialog.delete_selected_file()
+            self.assertTrue(video.exists())
+            self.assertIsNone(dialog.library_worker)
+
+            dialog.refresh_requested.connect(
+                lambda: dialog.set_library(directory, scan_download_folder(directory)["library"]))
+            with patch("iptv_player.ui.downloads.QMessageBox.question", return_value=QMessageBox.Yes):
+                dialog.delete_selected_file()
+                deadline = time.monotonic() + 5
+                while dialog.library_worker is not None and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.01)
+                self.assertIsNone(dialog.library_worker)
+            dialog.library_pool.waitForDone(5000)
+            self.assertFalse(video.exists())
+            self.assertEqual(dialog.library_list.count(), 0)
+            self.assertEqual(dialog.jobs, [])
+            self.assertEqual(dialog.list.count(), 0)
+
+    def test_main_window_plays_downloaded_sibling_queue_and_clears_override(self):
+        playlist = [{"name": "First", "url": "first.mp4"}, {"name": "Second", "url": "second.mp4"}]
+        window = SimpleNamespace(_browse_playback_queue=None)
+        seen = []
+        window.play_item = lambda filename, title: seen.append((filename, title, window._browse_playback_queue))
+        IPTVPlayerApp._play_downloaded_file(window, "second.mp4", "Second", playlist)
+        self.assertEqual(seen, [("second.mp4", "Second", (playlist, 1, "Second"))])
+        self.assertIsNone(window._browse_playback_queue)
+
+    def test_delete_stale_file_reports_error_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "movie.mp4"
+            video.write_bytes(b"video")
+            dialog = DownloadsDialog()
+            self.addCleanup(dialog.close)
+            dialog.set_library(directory, scan_download_folder(directory)["library"])
+            dialog.library_list.setCurrentRow(0)
+            video.unlink()
+            refreshed = []
+            dialog.refresh_requested.connect(lambda: refreshed.append(True))
+            with patch("iptv_player.ui.downloads.QMessageBox.question", return_value=QMessageBox.Yes), \
+                 patch("iptv_player.ui.downloads.QMessageBox.warning") as warning:
+                dialog.delete_selected_file()
+                deadline = time.monotonic() + 5
+                while dialog.library_worker is not None and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.01)
+                self.assertIsNone(dialog.library_worker)
+                warning.assert_called_once()
+            dialog.library_pool.waitForDone(5000)
+            self.assertEqual(refreshed, [True])
+            self.assertTrue(dialog.delete_button.isEnabled())
 
 
 if __name__ == "__main__":

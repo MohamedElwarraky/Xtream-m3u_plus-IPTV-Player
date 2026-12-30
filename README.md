@@ -3,7 +3,7 @@
 ![GitHub License](https://img.shields.io/github/license/Youri666/Xtream-m3u_plus-IPTV-Player?label=License&logo=github)
 ![GitHub stars](https://img.shields.io/github/stars/Youri666/Xtream-m3u_plus-IPTV-Player)
 
-# FREE OPENSOURCE M3U/XTREME IPTV PLAYER
+# NovaIPTV
 
 This free and open-source IPTV player, built with Python and PyQt5, provides a simple and easy-to-use experience across Windows, macOS, and Linux. Its interface is intentionally lightweight and practical, focusing on useful features and straightforward navigation rather than heavy visual effects or unnecessary complexity.
 
@@ -27,7 +27,7 @@ It supports Xtream Codes accounts, including credential extraction from Xtream M
 - **Link and M3U export:** Export individual items, multiple selections, or categories as copied URLs, readable text files, or M3U playlists, with safeguards for large provider requests.
 - **Media downloads:** Queue individual movies and series episodes for download, with progress and cancellation.
 - **Personalized interface:** Resize columns and use Light, Dark, or System themes.
-- **Update notifications:** Check manually or automatically for stable releases; beta builds can also follow newer beta versions.
+- **Updates:** Install Windows updates from the configured Koofr account, or check GitHub release notifications.
 - **Cross-platform build scripts:** Create Windows, macOS, and Linux packages from isolated local Python environments.
 
 ### Recommended media players
@@ -68,20 +68,20 @@ For external playback, the following players are supported:
 
 ## Install and open on macOS
 
-1. Open the DMG and drag `IPTV Player.app` onto the **Applications** shortcut.
-2. Open **IPTV Player** from **Applications**.
+1. Open the DMG and drag `NovaIPTV.app` onto the **Applications** shortcut.
+2. Open **NovaIPTV** from **Applications**.
 
 If macOS blocks the launch and you trust the copy you downloaded:
 
 1. Dismiss the alert.
-2. Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** for IPTV Player.
+2. Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** for NovaIPTV.
 3. Confirm the prompt and authenticate if macOS asks you to.
 
 **Open Anyway** is available for about an hour after the blocked launch. macOS saves an exception for this app. [Apple's first-launch instructions](https://support.apple.com/en-us/102445)
 
 ## Main interface
 
-The main **Browse** screen uses the StreamNator header and Android-sized cards
+The main **Browse** screen uses the NovaIPTV header and Android-sized cards
 in horizontal rows for provider categories.
 Use the menu at the top right to open **Watch history**, **Account info**,
 **Downloads**, **Catalog tools**, or **Settings**. On other pages, use
@@ -108,8 +108,9 @@ Filter by content type, favorites, category, or search; use the arrows on a
 row to see more items. Click a category heading or **View all**, or choose a
 category from the filter, to open its vertically scrolling grid. Use **All
 categories** to return to the rows. The **Sort** selector orders items in each
-row and category grid by provider order, A–Z, Z–A, or provider rating (high or
-low first). Unrated items remain last when sorting by rating. The choice is
+row and category grid by provider order, A–Z, Z–A, newest/oldest provider
+timestamp, or provider rating (high or low first). Missing timestamps sort as
+zero, and unrated items remain last when sorting by rating. The choice is
 remembered per account and does not change the separate catalog-list sorting
 settings. Select a movie or series card to open its details window with artwork,
 metadata, favorites and download controls. In a series, choose a season and
@@ -123,6 +124,9 @@ card, for the episode opened last; clicking it opens the episode list on that
 episode, where **▶ Continue** resumes it (or plays the next episode if it was
 finished) and any other episode can still be chosen. A series leaves the row once
 its final episode is finished. Right-click a card to remove it.
+The All view also shows up to 20 recently watched live channels, excluding
+hidden or locked categories. Live cards show the current programme when the
+provider supplies EPG data; schedules are loaded only for visible cards.
 
 ### Custom categories
 
@@ -185,8 +189,19 @@ shown as unknown when the provider does not supply a usable file size.
 Select queued or active items and choose **Cancel selected** to cancel them;
 failed items can be selected and retried. Duplicate items in the queue are
 skipped. Closing the queue window does not stop downloads. To exit while
-downloads are active, cancel them and wait for cancellation to finish. Use the
-**Downloads** button to reopen the queue.
+downloads are active, choose to pause them and wait for the transfer to stop.
+Queued and paused downloads resume when their account is opened again. The
+queue stores no stream URLs or provider passwords. Items with custom URLs that
+cannot be reconstructed from the account cannot be restored automatically;
+cancel or finish those before exiting. Use the **Downloads** button to reopen
+the queue.
+
+The Downloads window also lists videos found in the selected folder, including
+files copied from another device. Sort by folder, name, date, or size; select a
+video to play it, or permanently delete it from this device after confirmation. Refresh
+rescans the folder. Scans skip partial files and symbolic links and visit up to
+four folder levels. Playing a file directly from this list does not create a
+provider history entry.
 
 New downloads use Android-compatible names under `Movies` or
 `Series/<series name>`. Transfers use `.part` files and resume after an
@@ -195,10 +210,10 @@ ignores ranges starts the file again. Failed transfers keep their partial files
 for a retry, while cancelling an active transfer removes its partial file.
 Existing files are never overwritten. Completed downloads are linked to the account that downloaded them.
 When playing the same movie or episode, the local file is used if it still
-exists; otherwise playback uses the provider stream. The queue is not restored
-after exiting. The selected folder is scanned in the background for
+exists; otherwise playback uses the provider stream. The selected folder is scanned in the background for
 Android-tagged files from the same provider. Untagged movies under `Movies`
-can also match by cleaned title; untagged episodes are not guessed.
+can also match by cleaned title; untagged episodes can match by series folder,
+season and title when the match is unambiguous.
 Existing indexed files remain linked when the folder changes. Direct HTTP/HTTPS media
 files are supported; HLS playlists and live recording are not supported.
 Download only content you are authorized to save.
@@ -216,7 +231,7 @@ version already implements every feature:
 - **Large catalogs:** Index searchable names when loading a playlist, load
   artwork asynchronously, and render only visible rows and cards in both the
   home view and category grid.
-- **Browse sorting:** Apply provider order, A–Z, Z–A, or provider rating
+- **Browse sorting:** Apply provider order, A–Z, Z–A, newest/oldest, or provider rating
   (highest/lowest first) to items within each category row and grid. Keep
   unrated items last and preserve their provider order. Remember the Browse
   choice per account; it is independent of the detailed catalog-list sort.
@@ -279,6 +294,13 @@ History, resume positions and favorites can be shared between PC, Android phones
 2. On each device open **Settings > Sync history and favorites**, enter the email and app password, and choose **Save & sync now**.
 
 Removing or clearing history, and removing a favorite, applies to every synced device; downloaded files are not touched. Every device keeps a full copy, so a lost server folder is restored on the next sync. Stream addresses and provider logins are not uploaded. The PC app stores the app password unencrypted in `sync.json` in its data folder; you can revoke it in Koofr at any time.
+
+When available, provider category identifiers are included with synced viewing history.
+They may be missing or become outdated if the provider reorganizes its catalog.
+
+If sync reports an invalid or unsupported sync file, it stops rather than
+overwriting that file. Keep a backup of the affected data before investigating
+or repairing it. Failed PC syncs retry automatically while the app is open.
 
 ## Info tab
 
@@ -431,11 +453,57 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ### Updates
 
-The application can check for new releases manually with **Check for updates**, or automatically when **Auto check for updates** is enabled. Enable **Receive beta updates** to include prerelease versions in both types of checks.
+Configure and save the Koofr WebDAV settings under **Sync history and favorites**,
+then select **Check Koofr updates**. The packaged Windows app downloads and
+verifies an update after confirmation, closes, replaces its executable, and
+restarts. The previous executable is retained as a `.backup` file beside it.
+The application folder must be writable. Koofr installation is available only
+in the packaged Windows app, not when running Python source, macOS, or Linux.
 
-When **Receive beta updates** is disabled, only stable releases are offered. It is enabled by default on beta builds and disabled by default on stable builds. A stable release with the same version number always replaces its beta.
+With **Auto check for updates** enabled, packaged Windows builds check Koofr at
+startup when sync is configured; otherwise they check GitHub as before.
+**Check GitHub releases** retains the original download-page behavior.
+**Receive beta updates** controls GitHub checks; a Koofr manifest specifies
+exactly one version per platform.
 
-![Updates](screenshots/updates.png)
+Android uses the same Koofr settings and has a **Check Koofr updates** button
+and startup-check switch in Settings. It opens Android's installer and requires
+your confirmation. The APK must have the same application ID and signing key as
+the installed app and a higher `versionCode`.
+
+The existing installed versions cannot update themselves until this updater is
+installed once. On Android that first install must also use the existing signing
+key, or the old app must be removed first.
+
+#### Preparing Koofr updates
+
+1. Increase the Windows `CURRENT_VERSION` in `iptv_player/constants.py` and
+   Android `versionName` and `versionCode` in `app/build.gradle.kts` before
+   building their next versions. The values below are examples; the values in
+   the manifest must match the built applications.
+2. Build the Windows executable. Build a release Android APK using the existing
+   signing key and `-PomitDefaultXtream=true`; see the Android README. Never
+   upload an APK containing default IPTV account credentials.
+3. From the PC project, prepare one or both platform files:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m iptv_player.prepare_updates `
+     --output .\dist\koofr-updates `
+     --windows .\dist\NovaIPTV.exe --windows-version v3.2.4 `
+     --android C:\path\to\signed.apk --android-version 1.0.1 --android-version-code 2
+   ```
+
+   Omit the arguments for a platform that did not change; an existing manifest
+   in the output folder keeps its other platform. A versioned file is never
+   overwritten with different content.
+4. Upload the generated versioned files to `StreamNator/updates` in Koofr,
+   then upload `updates.json` last. Do not delete the previous version while
+   devices may still be downloading it.
+
+The size and SHA-256 checks detect damaged downloads, but the manifest is not
+independently signed. Anyone who can alter this Koofr folder can offer a Windows
+executable; protect the Koofr account and approve only updates you trust. Android
+also verifies the APK's package, version, and signing key.
 
 
 ## Internal player
@@ -456,6 +524,8 @@ If a LIVE stream ends unexpectedly, the player shows **Reconnecting…** and mak
 The **Programme information** button beside **Info** displays the current LIVE programme and its EPG description, or the synopsis of the film or episode being played. When an episode synopsis is unavailable, a series synopsis is shown with an explicit label if the provider supplies one. Missing information is indicated clearly.
 
 The programme panel follows changes made from the player's playlist, including automatic next-episode playback. LIVE programme selection updates locally each second while the panel is open. The main LIVE schedule also removes ended programmes automatically. Both views share EPG data and renew it when a programme ends; empty schedules or failed requests are retried no more than once per minute. Information already loaded in the main application is reused where available; this feature makes no additional TMDb requests. **Info** continues to show technical stream details. Both views share the same panel and work in windowed and fullscreen modes. The panel automatically fits its contents, growing up to the available video area; scrollbars appear only when needed. Selecting an episode in the main Series view also displays its synopsis, with the series synopsis used as a fallback.
+
+In the LIVE schedule in the three-column view, right-click an upcoming programme to set or cancel a reminder. A reminder opens an in-app message at the programme's start while the PC app is running; reminders are not saved or synced and are lost when the app exits. The Android TV Guide uses manually added XMLTV sources: select **Sources** to add one, then select an upcoming programme to set a reminder. Android displays it while the app is in the foreground, or when you return to it; reminders are lost if the app process ends.
 
 Use **Ratio** to select **Auto**, **16:9**, **4:3**, **1:1**, **16:10**, **2.21:1**, **2.35:1**, **2.39:1** or **5:4**. Auto uses the stream’s original display proportions; forced formats can correct incorrectly signalled videos. The choice is remembered across streams and application restarts, and applies in both windowed and fullscreen modes. It changes the video proportions; window resizing is controlled separately by the lock button.
 
@@ -555,7 +625,8 @@ Run:
 build_IPTV_Player_Win.bat
 ```
 
-The generated files are written to the `dist` directory.
+The generated executable is `dist/NovaIPTV.exe`. Older `IPTV.Player.exe`
+files are left in place; launch NovaIPTV from the same directory to reuse your data.
 Rebuilding replaces the executable but preserves existing files in `dist`,
 including accounts and settings saved there. On Windows, the app uses its
 current working directory for user data; launch it from the same directory to
@@ -574,7 +645,7 @@ credentials; keep it private and share only the executable, not the entire
 - Install the latest Python 3 from [python.org](https://www.python.org/downloads/macos/).
 - Install the latest VLC from [videolan.org](https://www.videolan.org/vlc/) in `/Applications`.
   On Apple Silicon Macs, use the **Universal** VLC package to avoid an
-  architecture mismatch between IPTV Player and the installed libVLC library.
+  architecture mismatch between NovaIPTV and the installed libVLC library.
   Make sure that `VLC.app` is located directly in `/Applications`.
 
 #### 2. Build the application
@@ -588,8 +659,8 @@ Run:
 The build creates:
 
 ```text
-dist/IPTV Player.app
-dist/IPTV Player vx.x.x.dmg
+dist/NovaIPTV.app
+dist/NovaIPTV vx.x.x.dmg
 ```
 
 The `.app` bundle can be used for local testing. The versioned `.dmg` package is intended for distribution.
@@ -615,7 +686,7 @@ bash build_IPTV_Player_Linux.sh
 
 The script checks for Python 3, creates an isolated `.venv` environment, installs
 the application and build dependencies, and checks that the required modules can
-be imported. The generated executable is written to `dist/IPTV_Player`.
+be imported. The generated executable is written to `dist/NovaIPTV`.
 
 If Python 3, `venv`, or pip is missing, install it using your distribution's package
 manager and run the script again. Development packages are not required for every

@@ -38,7 +38,8 @@ class WindowsBuildTests(unittest.TestCase):
                     "else:\n"
                     "    output = pathlib.Path('dist')\n"
                     "    output.mkdir(exist_ok=True)\n"
-                    "    (output / 'IPTV.Player.exe').write_bytes(b'rebuilt')\n",
+                    "    name = sys.argv[sys.argv.index('--name') + 1]\n"
+                    "    (output / f'{name}.exe').write_bytes(b'rebuilt')\n",
                     encoding="utf-8",
                 )
 
@@ -70,7 +71,8 @@ class WindowsBuildTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                 else:
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual((dist / "IPTV.Player.exe").read_bytes(), b"rebuilt")
+                    self.assertEqual((dist / "NovaIPTV.exe").read_bytes(), b"rebuilt")
+                self.assertEqual((dist / "IPTV.Player.exe").read_bytes(), b"old executable")
                 for name, contents in files.items():
                     self.assertTrue((dist / name).is_file(), name)
                     self.assertEqual((dist / name).read_bytes(), contents)

@@ -9,29 +9,9 @@ from PyQt5.QtWidgets import (
 
 from iptv_player.programme_info import metadata_value
 from iptv_player.storage.history import continue_target
+from iptv_player.ui.history import progress_text as _progress_text
 from iptv_player.ui.poster_catalog import poster_url
 from iptv_player.utils.sorting import ordered_season_keys
-
-
-def _progress_text(entry):
-    try:
-        position = max(0, int(entry.get("position_ms", 0)))
-        duration = max(0, int(entry.get("duration_ms", 0)))
-    except (AttributeError, TypeError, ValueError):
-        return ""
-    if duration and position >= duration * 0.95:
-        return "Watched"
-    if position < 1000:
-        return ""
-
-    def clock(value):
-        hours, remainder = divmod(value // 1000, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
-
-    if duration:
-        return f"Stopped at {clock(position)} of {clock(duration)} ({min(100, position * 100 // duration)}%)"
-    return f"Stopped at {clock(position)}"
 
 
 class _EpisodeDelegate(QStyledItemDelegate):
